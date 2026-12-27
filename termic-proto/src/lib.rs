@@ -2945,10 +2945,6 @@ pub struct PanelTask {
 
 /// Why this panel would not show well, in a sentence for whoever wrote the
 /// program.
-pub fn panel_problem(p: &Panel) -> Option<String> {
-    check_panel(p).err()
-}
-
 fn check_panel(p: &Panel) -> Result<(), String> {
     fn line(what: &str, s: &str) -> Result<(), String> {
         if s.trim().is_empty() {
@@ -4223,9 +4219,9 @@ mod tests {
 
     #[test]
     fn a_panel_that_would_not_show_well_is_refused_with_the_reason() {
-        let bad = |p: Panel| panel_problem(&p).expect("refused");
-        assert!(panel_problem(&panel(vec![panel_item("a"), panel_item("b")])).is_none());
-        assert!(panel_problem(&Panel { title: "C".into(), ..Default::default() }).is_none(), "an empty panel is fine");
+        let bad = |p: Panel| check_panel(&p).expect_err("refused");
+        assert!(check_panel(&panel(vec![panel_item("a"), panel_item("b")])).is_ok());
+        assert!(check_panel(&Panel { title: "C".into(), ..Default::default() }).is_ok(), "an empty panel is fine");
         assert!(bad(Panel { title: " ".into(), ..Default::default() }).contains("title"));
         assert!(bad(Panel { title: "x".repeat(PANEL_MAX_TITLE + 1), ..Default::default() }).contains("title"));
         assert!(bad(Panel { title: "a\nb".into(), ..Default::default() }).contains("title"));

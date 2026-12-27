@@ -449,8 +449,8 @@ fn serve_conn_as(stream: LocalStream, host: Arc<dyn CliHost>, caller: &Caller) {
                     }
                     continue;
                 }
-                Ok((owner, session, presses)) => {
-                    run_panel_session(&owner, session, presses, reader, writer);
+                Ok((owner, presses)) => {
+                    run_panel_session(&owner, presses, reader, writer);
                     return;
                 }
             }
@@ -629,7 +629,7 @@ fn run_attach_session(
 
 // ───────────────────────────── panel ─────────────────────────────────
 
-type PanelSession = (String, u64, std::sync::mpsc::Receiver<proto::PanelEvent>);
+type PanelSession = (String, std::sync::mpsc::Receiver<proto::PanelEvent>);
 
 /// Take the task's panel for this connection. A refusal is an ordinary error
 /// Reply, and the connection stays in the request/reply loop.
@@ -649,9 +649,8 @@ fn open_panel(req: &Request, host: &dyn CliHost) -> Result<PanelSession, Box<Rep
         .map_err(|e| refuse(e.code, e.message))?
         .id
         .clone();
-    let (session, presses) =
-        crate::panels::PANELS.connect(&owner).map_err(|e| refuse(ErrorCode::Unsupported, e))?;
-    Ok((owner, session, presses))
+    let presses = crate::panels::PANELS.connect(&owner).map_err(|e| refuse(ErrorCode::Unsupported, e))?;
+    Ok((owner, presses))
 }
 
 /// The program's lists in, what the person presses out, until the program
@@ -659,7 +658,6 @@ fn open_panel(req: &Request, host: &dyn CliHost) -> Result<PanelSession, Box<Rep
 /// which closes `presses` and so ends this one.
 fn run_panel_session(
     owner: &str,
-    session: u64,
     presses: std::sync::mpsc::Receiver<proto::PanelEvent>,
     mut reader: BufReader<LocalStream>,
     writer: LocalStream,
@@ -671,13 +669,12 @@ fn run_panel_session(
     std::thread::scope(|s| {
         s.spawn(|| {
             while let Ok(Some(line)) = proto::read_line(&mut reader) {
-                let shown = proto::parse_panel(&line)
-                    .and_then(|panel| crate::panels::PANELS.set(owner, session, panel));
-                if let Err(message) = shown {
-                    let _ = send(&proto::PanelEvent::Error { message });
+                match proto::parse_panel(&line) {
+                    Ok(panel) => crate::panels::PANELS.set(owner, panel),
+                    Err(message) => drop(send(&proto::PanelEvent::Error { message })),
                 }
             }
-            crate::panels::PANELS.disconnect(owner, session);
+            crate::panels::PANELS.disconnect(owner);
         });
         let ready = proto::PanelEvent::Ready { owner_task: owner.into() };
         for ev in std::iter::once(ready).chain(presses) {
@@ -3887,13 +3884,20 @@ use termic_remote::transcript::{claude_project_dir_name, last_turn_text, LastTur
 /// (task_host.rs), so a server task's transcript is read where its agent
 /// wrote it.
 pub(crate) fn files_of(host: &dyn CliHost, t: &Task) -> crate::task_host::Host {
-    let (projects, _) = host.projects_tasks();
+    files_in(&host.projects_tasks().0, t)
+}
+
+fn files_in(projects: &[Project], t: &Task) -> crate::task_host::Host {
     projects.iter().find(|p| p.id == t.project_id).map(crate::task_host::Host::for_project).unwrap_or(crate::task_host::Host::Local)
 }
 
 /// The claude session transcript of `t`, or why there is none. Shared by
 /// `result` (the last message) and the remote transcript (every turn).
 pub(crate) fn claude_transcript_file(host: &dyn CliHost, t: &Task) -> Result<(PathBuf, crate::task_host::Host), proto::ErrorBody> {
+    claude_transcript_on(host, files_of(host, t), t)
+}
+
+fn claude_transcript_on(host: &dyn CliHost, fs: crate::task_host::Host, t: &Task) -> Result<(PathBuf, crate::task_host::Host), proto::ErrorBody> {
     let err = |code: ErrorCode, message: String| proto::ErrorBody { code, message, data: None };
     // Transcript layout is agent-specific; claude's JSONL is the one
     // reader shipped (docs/plans/cli.md: the RESULT.md file drop stays
@@ -3908,7 +3912,6 @@ pub(crate) fn claude_transcript_file(host: &dyn CliHost, t: &Task) -> Result<(Pa
             ),
         ));
     }
-    let fs = files_of(host, t);
     let home = if fs.is_server() { fs.home() } else { host.home_dir() };
     let Some(home) = home else {
         return Err(err(ErrorCode::Internal, "no home directory".into()));
@@ -4050,15 +4053,27 @@ pub(crate) fn agy_quiz(host: &dyn CliHost, t: &Task) -> Option<Vec<termic_remote
 
 pub(crate) fn transcript_turns(host: &dyn CliHost, task: &str, tab: Option<&str>) -> Result<(String, Vec<termic_remote::wire::Turn>), String> {
     let (projects, tasks) = host.projects_tasks();
-    let mut t = resolve_by_name(&projects, &tasks, task, None).map_err(|e| e.message)?.clone();
+    transcript_turns_in(host, &projects, &tasks, task, tab)
+}
+
+/// `transcript_turns` for a caller that has the projects and tasks already:
+/// loading them reads every task's file, and a chat is read every second.
+pub(crate) fn transcript_turns_in(
+    host: &dyn CliHost,
+    projects: &[Project],
+    tasks: &[Task],
+    task: &str,
+    tab: Option<&str>,
+) -> Result<(String, Vec<termic_remote::wire::Turn>), String> {
+    let mut t = resolve_by_name(projects, tasks, task, None).map_err(|e| e.message)?.clone();
     if let Some(tab) = tab {
         t = as_tab(t, tab)?;
     }
-    if LOCAL_CHAT_AGENTS.contains(&t.cli.as_str()) && files_of(host, &t).is_server() {
+    let fs = files_in(projects, &t);
+    if LOCAL_CHAT_AGENTS.contains(&t.cli.as_str()) && fs.is_server() {
         return Err("This agent's chat shows for tasks on this computer. The Terminal tab shows it.".into());
     }
     if matches!(t.cli.as_str(), "codex" | "agy" | "antigravity") || LOCAL_CHAT_AGENTS.contains(&t.cli.as_str()) {
-        let fs = files_of(host, &t);
         if fs.is_server() {
             let sid = t.persisted_tabs.iter().chain(&t.right_split_tabs).filter(|p| p.cli == t.cli && p.session_id.is_some()).max_by_key(|p| p.is_default).and_then(|p| p.session_id.clone());
             if t.cli != "codex" {
@@ -4101,7 +4116,7 @@ pub(crate) fn transcript_turns(host: &dyn CliHost, task: &str, tab: Option<&str>
     }
     // This answers a person on a phone, not an agent: the CLI's advice
     // (write RESULT.md) is no use to them.
-    let file = claude_transcript_file(host, &t).map_err(|e| if t.is_main_checkout && e.code == ErrorCode::Unsupported { SHARED_CHECKOUT_CHAT.to_string() } else { e.message })?;
+    let file = claude_transcript_on(host, fs, &t).map_err(|e| if t.is_main_checkout && e.code == ErrorCode::Unsupported { SHARED_CHECKOUT_CHAT.to_string() } else { e.message })?;
     let (file, fs) = file;
     // On this computer, read from the end: a phone watching a working agent
     // asks every few seconds, and a long session's file runs to hundreds of
@@ -6335,6 +6350,12 @@ pub(crate) fn tauri_host(app: tauri::AppHandle, token: String) -> TauriHost {
     TauriHost { app, token }
 }
 
+/// A question on `pty`'s screen was answered from outside its terminal: the
+/// window clears the tab's "Needs you" as typing there would (App.tsx).
+pub(crate) fn emit_answered(app: &tauri::AppHandle, task_id: &str, pty_id: &str) {
+    crate::emit_scoped_by_id(app, task_id, "remote://answered", serde_json::json!({ "taskId": task_id, "pty": pty_id }));
+}
+
 impl CliHost for TauriHost {
     fn cli_enabled(&self) -> bool {
         // Re-read per request so the Settings toggle applies live.
@@ -6493,7 +6514,7 @@ impl CliHost for TauriHost {
         crate::emit_scoped_by_id(&self.app, task_id, "remote://interrupt", serde_json::json!({ "pty": pty_id }));
     }
     fn note_remote_answer(&self, task_id: &str, pty_id: &str) {
-        crate::emit_scoped_by_id(&self.app, task_id, "remote://answered", serde_json::json!({ "taskId": task_id, "pty": pty_id }));
+        emit_answered(&self.app, task_id, pty_id);
     }
     fn pty_size(&self, pty_id: &str) -> Option<(u16, u16)> {
         crate::pty_size_inner(&self.app.state::<crate::PtyManager>(), pty_id)

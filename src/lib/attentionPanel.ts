@@ -1,5 +1,6 @@
 // The needs-you panel (GH #468): the shape the main window sends it, and
 // the pure part of choosing what to list, so it is testable without a store.
+import type { AgentQuestion } from "@/lib/ipc";
 import type { TerminalTab } from "@/lib/types";
 import { aggregateTabsState } from "@/lib/cliAgentState";
 
@@ -7,8 +8,12 @@ import { aggregateTabsState } from "@/lib/cliAgentState";
  *  agent's `termic new` waits on the Ask prompt in the main window. */
 export interface WaitingTask { taskId: string; name: string; project: string; asking?: boolean }
 
-/** An answer that opens the agent's own text box: nothing a button can do. */
-export const freeText = (label: string) => /^(type something\.?|chat about this)$/i.test(label.trim());
+/** The answers a button can give, with the words to put on it. Not the ones
+ *  that open the agent's own text box. */
+export const answers = (q: AgentQuestion | null | undefined) =>
+  (q?.options ?? [])
+    .filter(o => !/^(type something\.?|chat about this)$/i.test(o.label.trim()))
+    .map(option => ({ label: option.label.split(" · ")[0], option }));
 
 /** The tasks waiting on the user (the sidebar's "needs you" rule, plus the
  *  callers of a pending Ask prompt), in the order given. Archived tasks never

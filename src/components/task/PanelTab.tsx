@@ -7,7 +7,8 @@ import { panelPress, type Panel, type PanelItem, type PanelTask } from "@/lib/ip
 import { settled, usePanels } from "@/store/panels";
 import { useApp } from "@/store/app";
 import { usePrefs } from "@/store/prefs";
-import { taskWorkBadge } from "@/lib/taskWorkState";
+import { useTaskLabel } from "@/lib/taskLabel";
+import { selectStatusRowBadge, selectStatusRowDelegated } from "@/store/sidebarTabs";
 import { TaskWorkBadge } from "@/components/TaskWorkBadge";
 import { Button } from "@/components/ui/Button";
 
@@ -22,7 +23,7 @@ export function PanelTab({ owner, taskId }: {
 }) {
   const { t } = useTranslation("task");
   const view = usePanels(s => s.byOwner[owner]);
-  const ownerName = useApp(s => s.tasks.find(x => x.id === owner)?.name);
+  const ownerName = useTaskLabel(useApp(s => s.tasks.find(x => x.id === owner)));
   const [chat, setChat] = useState<string | null>(null);
   // The panel a click came too late for; the next one clears it.
   const [missed, setMissed] = useState<Panel | null>(null);
@@ -119,13 +120,15 @@ function TaskRow({ entry, onOpen }: { entry: PanelTask; onOpen: (task: string) =
   const settledHighlight = usePrefs(s => s.settledHighlight);
   const workingIndicator = usePrefs(s => s.workingIndicator);
   const attentionIndicator = usePrefs(s => s.attentionIndicator);
-  const badge = useApp(s => known ? taskWorkBadge(s.tabs[id] ?? [], { settledHighlight, workingIndicator, attentionIndicator }) : null);
+  const prefs = { settledHighlight, workingIndicator, attentionIndicator };
+  const badge = useApp(selectStatusRowBadge(known ? id : "", prefs));
+  const delegated = useApp(selectStatusRowDelegated(known ? id : "", prefs));
   const tip = entry.locked ? t("panel.locked") : known ? t("panel.openChat") : t("panel.noTask");
   return (
     <button type="button" data-testid="panel-task" disabled={!known || entry.locked} title={tip} onClick={() => onOpen(id)}
       className="-mx-1 flex items-center gap-2 rounded px-1 py-1 text-left text-[12.5px] enabled:hover:bg-[var(--color-hover)]">
       <span className="min-w-0 truncate">{entry.label}</span>
-      {badge && <TaskWorkBadge reason={badge} testId="panel-task-badge" />}
+      {badge && <TaskWorkBadge reason={badge} delegated={delegated} testId="panel-task-badge" />}
       <span className="ml-auto shrink-0 text-[var(--color-fg-dim)]">{entry.status}</span>
       {entry.locked
         ? <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--color-fg-faint)]" />

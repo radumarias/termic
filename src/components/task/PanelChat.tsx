@@ -7,11 +7,12 @@ import {
   attentionAnswer, attentionQuestion, openPath, taskChat,
   type AgentQuestion, type AgentQuestionOption, type ChatTurn,
 } from "@/lib/ipc";
-import { freeText } from "@/lib/attentionPanel";
+import { answers } from "@/lib/attentionPanel";
 import { claim, renderSanitized } from "@/lib/markdown/engine";
 import { sendPromptHandler } from "@/lib/cliRpc";
-import { clearWait } from "@/hooks/useAttentionPanel";
+import { sameJson } from "@/lib/structuralShare";
 import { useApp } from "@/store/app";
+import { useUI } from "@/store/ui";
 import { Button } from "@/components/ui/Button";
 
 /** How often the conversation is read again while it is on screen. */
@@ -20,7 +21,17 @@ export const CHAT_REFRESH_MS = 1500;
 /** Close enough to the end to follow new turns. */
 const NEAR_END_PX = 40;
 
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** A key for each turn that lasts when older ones fall off the front of the
+ *  list, so that a new turn does not draw them all again. */
+function keyed(turns: ChatTurn[]): [string, ChatTurn][] {
+  const seen = new Map<string, number>();
+  return turns.map(x => {
+    const at = `${x.ts ?? ""} ${x.role}`;
+    const n = seen.get(at) ?? 0;
+    seen.set(at, n + 1);
+    return [`${at} ${n}`, x];
+  });
+}
 
 export default function PanelChat({ taskId, label, onBack }: { taskId: string; label: string; onBack: () => void }) {
   const { t } = useTranslation("task");
@@ -36,13 +47,13 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   /** What its screen asks right now. */
   const look = useCallback(async () => {
     const q = await attentionQuestion(taskId).catch(() => null);
-    setQuestion(old => same(old, q) ? old : q);
+    setQuestion(old => sameJson(old, q) ? old : q);
     return q;
   }, [taskId]);
 
   const refresh = useCallback(async () => {
     const chat = taskChat(taskId).then(
-      next => { setTurns(old => same(old, next) ? old : next); setProblem(""); },
+      next => { setTurns(old => sameJson(old, next) ? old : next); setProblem(""); },
       e => setProblem(String(e)),
     );
     await Promise.all([chat, look()]);
@@ -52,7 +63,8 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     let timer: ReturnType<typeof setTimeout>;
     let left = false;
     const loop = async () => {
-      await refresh();
+      // Closed to the menu bar, there is nobody to read it.
+      if (!useUI.getState().windowless) await refresh();
       if (!left) timer = setTimeout(loop, CHAT_REFRESH_MS);
     };
     void loop();
@@ -74,7 +86,6 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const answer = (q: AgentQuestion, o: AgentQuestionOption) => act(async () => {
     try {
       await attentionAnswer(taskId, q.id, o.keys);
-      clearWait(taskId);
     } catch (e) {
       setNote(e === "stale" ? t("panel.questionChanged") : String(e));
     }
@@ -98,7 +109,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     await refresh();
   });
 
-  const options = question?.options.filter(o => !freeText(o.label)) ?? [];
+  const options = answers(question);
   return (
     <div data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--color-border-soft)] px-2">
@@ -116,7 +127,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           const el = e.currentTarget;
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END_PX;
         }}>
-        {turns?.map((x, n) => <Turn key={n} turn={x} />)}
+        {turns && keyed(turns).map(([key, x]) => <Turn key={key} turn={x} />)}
         {!turns?.length && (problem || turns) && (
           <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{problem || t("panel.noChat")}</div>
         )}
@@ -127,10 +138,10 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
             <div>{question.title}</div>
             {question.body && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--color-bg-1)] p-1.5 font-mono text-[11.5px]">{question.body}</pre>}
             <div className="mt-2 flex flex-col gap-1">
-              {options.map(o => (
-                <button key={o.keys} type="button" data-testid="panel-chat-option" disabled={busy} onClick={() => void answer(question, o)}
+              {options.map(({ label: text, option }) => (
+                <button key={option.keys} type="button" data-testid="panel-chat-option" disabled={busy} onClick={() => void answer(question, option)}
                   className="rounded-md border border-[var(--color-border-soft)] px-2 py-1 text-left hover:bg-[var(--color-hover)] disabled:opacity-50">
-                  {o.label.split(" · ")[0]}
+                  {text}
                 </button>
               ))}
               {options.length === 0 && <span className="text-[var(--color-fg-dim)]">{t("panel.answerThere")}</span>}
@@ -143,7 +154,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
             placeholder={t("panel.write", { agent: label })} aria-label={t("panel.write", { agent: label })}
             onKeyDown={e => {
               // Not the Enter that picks a word from an input method.
-              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
               void send();
             }}
@@ -155,7 +166,8 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   );
 }
 
-/** Compared by content: every read brings new objects for the same turns. */
+/** Compared by content: a read that found a new turn brings new objects for
+ *  the others too. */
 const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
   const { t } = useTranslation("task");
   if (turn.role === "tool") {
@@ -177,7 +189,7 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
     );
   }
   return <Reply text={turn.text} />;
-}, (a, b) => same(a.turn, b.turn));
+}, (a, b) => sameJson(a.turn, b.turn));
 
 function Reply({ text }: { text: string }) {
   const html = useMemo(() => replyHtml(text), [text]);
@@ -198,12 +210,18 @@ function Reply({ text }: { text: string }) {
 
 /** An agent's reply, sanitized as the markdown preview does it. Without its
  *  pictures: fetching one tells its server what the address says, and an
- *  agent that read something hostile could be made to write that address. */
+ *  agent that read something hostile could be made to write that address.
+ *  A diagram stays its source: only the preview draws those. */
 function replyHtml(text: string): string {
   // Inert, so nothing loads before the pictures are out.
   const doc = document.createElement("template");
   doc.innerHTML = renderSanitized(text);
   claim(doc.content);
   for (const img of Array.from(doc.content.querySelectorAll("img"))) img.replaceWith(img.alt);
+  for (const el of Array.from(doc.content.querySelectorAll<HTMLElement>("[data-mermaid]"))) {
+    const pre = document.createElement("pre");
+    try { pre.textContent = decodeURIComponent(el.dataset.mermaid ?? ""); } catch { /* not ours */ }
+    el.replaceWith(pre);
+  }
   return doc.innerHTML;
 }

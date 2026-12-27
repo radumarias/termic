@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { freeText, type WaitingTask } from "@/lib/attentionPanel";
+import { answers, type WaitingTask } from "@/lib/attentionPanel";
 import { attentionAnswer, attentionQuestion, type AgentQuestion, type AgentQuestionOption } from "@/lib/ipc";
 
 /** How often the questions are read again while the panel is up. */
@@ -41,10 +41,7 @@ export function AttentionWindow() {
 
   const answer = async (task: string, q: AgentQuestion, o: AgentQuestionOption) => {
     setBusy(`${task}:${o.label}`);
-    const ok = await attentionAnswer(task, q.id, o.keys).then(() => true, () => false);
-    // Answered: the main window clears the wait as typing the answer would
-    // (the keys went to the PTY directly, so no keystroke there did it).
-    if (ok) void emitTo("main", "attention://answered", { taskId: task }).catch(() => {});
+    await attentionAnswer(task, q.id, o.keys).catch(() => {});
     setBusy(null);
     void refresh(list);
   };
@@ -54,7 +51,7 @@ export function AttentionWindow() {
       {list.length === 0 && <div className="m-auto text-[var(--color-fg-dim)]">{t("attention.empty")}</div>}
       {list.map(x => {
         const q = questions[x.taskId];
-        const options = q?.options.filter(o => !freeText(o.label)) ?? [];
+        const options = answers(q);
         return (
           <div key={x.taskId} data-testid={`attention-card-${x.taskId}`} className="mb-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-2.5">
             <div className="flex items-baseline gap-1.5">
@@ -69,11 +66,11 @@ export function AttentionWindow() {
             {q?.body && <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-[var(--color-bg-1)] p-1.5 font-mono text-[11.5px]">{q.body}</pre>}
             {q && options.length > 0 && (
               <div className="mt-2 flex flex-col gap-1">
-                {options.map(o => (
-                  <button key={o.label} type="button" data-testid="attention-option" disabled={busy !== null}
-                    onClick={() => void answer(x.taskId, q, o)}
+                {options.map(({ label, option }) => (
+                  <button key={option.label} type="button" data-testid="attention-option" disabled={busy !== null}
+                    onClick={() => void answer(x.taskId, q, option)}
                     className="rounded-md border border-[var(--color-border-soft)] px-2 py-1 text-left hover:bg-[var(--color-hover)] disabled:opacity-50">
-                    {o.label.split(" · ")[0]}
+                    {label}
                   </button>
                 ))}
               </div>

@@ -18,6 +18,7 @@ vi.mock("./PanelChat", () => ({ default: ({ taskId, onBack }: { taskId: string; 
 import { i18n } from "@/lib/i18n";
 import { useApp } from "@/store/app";
 import { usePanels } from "@/store/panels";
+import { usePrefs } from "@/store/prefs";
 import { makeTask, resetAppStore } from "@/test-utils/store";
 import type { PanelView } from "@/lib/ipc";
 import { PanelTab } from "./PanelTab";
@@ -49,7 +50,7 @@ beforeEach(async () => {
   ipc.panelPress.mockResolvedValue(undefined);
   await i18n.changeLanguage("en");
   resetAppStore();
-  useApp.setState({ tasks: [makeTask({ id: "lead", name: "Lead" }), makeTask({ id: "coder", name: "coder-1" }), makeTask({ id: "rev", name: "rev-1" })] });
+  useApp.setState({ tasks: [makeTask({ id: "lead", name: "Lead", branch: "lead-branch" }), makeTask({ id: "coder", name: "coder-1" }), makeTask({ id: "rev", name: "rev-1" })] });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -140,6 +141,10 @@ describe("the panel tab", () => {
     useApp.setState({ setActiveTask } as never);
     await show(view(), "coder");
     expect(q("panel-owner")[0].textContent).toContain("Lead");
+    // Named as the sidebar names it.
+    await act(async () => usePrefs.setState({ useBranchAsTaskName: true }));
+    expect(q("panel-owner")[0].textContent).toContain("lead-branch");
+    await act(async () => usePrefs.setState({ useBranchAsTaskName: false }));
     await act(async () => q("panel-owner")[0].click());
     expect(setActiveTask).toHaveBeenCalledWith("lead");
   });

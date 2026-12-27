@@ -14124,7 +14124,10 @@ async fn attention_answer(app: AppHandle, task_id: String, question_id: String, 
             return Err("stale".into());
         }
         let bytes = termic_remote::unb64(&keys).ok_or("bad keys")?;
-        pty_write_inner(&manager, &pty, &bytes)
+        pty_write_inner(&manager, &pty, &bytes)?;
+        // The keys went to the PTY directly, so no keystroke cleared the wait.
+        cli_server::emit_answered(&app, &task_id, &pty);
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?

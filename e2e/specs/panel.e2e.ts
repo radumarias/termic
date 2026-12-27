@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { dataDir } from "../../wdio.conf";
 import {
-  archiveTask, cliBinary, createWorktreeTask, ensureActiveTask, openTask, requireTermicApi, setInputValue,
+  archiveTask, clickPresent, cliBinary, createWorktreeTask, ensureActiveTask, openTask, requireTermicApi, setInputValue,
   snap, textOf, waitForAgentReady, waitForAppShell, waitGone, waitVisible,
 } from "../helpers";
 
@@ -54,7 +54,6 @@ class Program {
   let program: Program | null = null;
   const tab = '[data-testid="right-tab"][data-tab="Coordinator"]';
   const has = (sel: string) => browser.execute((s) => !!document.querySelector(s), sel);
-  const click = (sel: string) => browser.execute((s) => (document.querySelector(s) as HTMLElement).click(), sel);
 
   const panel = (version: string, note?: string) => ({
     title: "Coordinator", note,
@@ -135,7 +134,7 @@ class Program {
     expect(await has(tab)).toBe(false);
     program!.show(panel("v1"));
     await waitVisible(tab);
-    await click(tab);
+    await clickPresent(tab);
     await waitVisible('[data-testid="panel-section"]');
     expect(await browser.execute(() => [...document.querySelectorAll('[data-testid="panel-section"]')].map(s => s.getAttribute("data-title")))).toEqual(["Needs you", "Running", "Done"]);
     // An agent it lists shows it too; an unrelated task does not, and falls
@@ -174,33 +173,33 @@ class Program {
 
   it("opens an agent's conversation and writes to it", async () => {
     expect(await browser.execute(() => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="panel-task"]')].map(b => b.disabled))).toEqual([false, true]);
-    await click('[data-testid="panel-task"]');
+    await clickPresent('[data-testid="panel-task"]');
     await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('[data-testid="panel-turn"]').length === 2), { timeout: 15_000, timeoutMsg: "the conversation never showed" });
     expect(await textOf('[data-testid="panel-turn"][data-role="assistant"]')).toContain("I will start with the form.");
     await setInputValue('[data-testid="panel-chat-input"]', "keep the old name");
-    await click('[data-testid="panel-chat-send"]');
+    await clickPresent('[data-testid="panel-chat-send"]');
     await browser.waitUntil(() => browser.execute(() => (document.querySelector('[data-testid="panel-chat"]')?.textContent ?? "").includes("You said: keep the old name")), { timeout: 20_000, timeoutMsg: "the agent never answered" });
     await snap("panel-chat.png");
   });
 
   it("answers the question an agent is asking", async () => {
     await setInputValue('[data-testid="panel-chat-input"]', "ask me");
-    await click('[data-testid="panel-chat-send"]');
+    await clickPresent('[data-testid="panel-chat-send"]');
     await waitVisible('[data-testid="panel-chat-question"]');
     expect(await browser.execute(() => [...document.querySelectorAll('[data-testid="panel-chat-option"]')].map(b => b.textContent))).toEqual(["Yes", "No"]);
     await snap("panel-question.png");
-    await click('[data-testid="panel-chat-option"]');
+    await clickPresent('[data-testid="panel-chat-option"]');
     await browser.waitUntil(() => existsSync(path.join(dir, "picked")), { timeout: 10_000, timeoutMsg: "the answer never reached the agent" });
     expect(readFileSync(path.join(dir, "picked"), "utf8").trim()).toBe("picked");
     await waitGone('[data-testid="panel-chat-question"]');
   });
 
   it("goes back to the list, and on to the agent's terminal", async () => {
-    await click('[data-testid="panel-chat-back"]');
+    await clickPresent('[data-testid="panel-chat-back"]');
     await waitVisible('[data-testid="panel-section"]');
-    await click('[data-testid="panel-task"]');
+    await clickPresent('[data-testid="panel-task"]');
     await waitVisible('[data-testid="panel-chat-terminal"]');
-    await click('[data-testid="panel-chat-terminal"]');
+    await clickPresent('[data-testid="panel-chat-terminal"]');
     await browser.waitUntil(() => browser.execute((id) => window.__termic!.useApp.getState().activeTaskId === id, coder), { timeout: 5_000 });
     await ensureActiveTask(lead);
   });
@@ -215,7 +214,7 @@ class Program {
   it("stays readable when the program leaves, and works again when it is back", async () => {
     await program!.close();
     expect(program!.exit).toBe(0);
-    if (await has('[data-testid="panel-chat-back"]')) await click('[data-testid="panel-chat-back"]');
+    if (await has('[data-testid="panel-chat-back"]')) await clickPresent('[data-testid="panel-chat-back"]');
     await waitVisible('[data-testid="panel-offline"]');
     expect(await browser.execute(() => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="panel-button"]')].every(b => b.disabled))).toBe(true);
     await snap("panel-offline.png");

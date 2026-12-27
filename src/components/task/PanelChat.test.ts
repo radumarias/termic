@@ -18,7 +18,8 @@ vi.mock("@/lib/cliRpc", () => rpc);
 
 import { i18n } from "@/lib/i18n";
 import { useApp } from "@/store/app";
-import { makeTask, makeTerminalTab, resetAppStore, seedTab, getTerminalTab } from "@/test-utils/store";
+import { useUI } from "@/store/ui";
+import { makeTask, makeTerminalTab, resetAppStore, seedTab } from "@/test-utils/store";
 import type { ChatTurn } from "@/lib/ipc";
 import PanelChat, { CHAT_REFRESH_MS } from "./PanelChat";
 
@@ -90,10 +91,36 @@ describe("an agent's conversation", () => {
     ipc.taskChat.mockResolvedValue([...TURNS, { role: "assistant", text: "One more thing" }]);
     await tick(CHAT_REFRESH_MS);
     expect(q("panel-turn")).toHaveLength(5);
+    // Closed to the menu bar, there is nobody to read it.
+    useUI.setState({ windowless: true });
+    await tick(CHAT_REFRESH_MS);
+    const before = ipc.taskChat.mock.calls.length;
+    await tick(CHAT_REFRESH_MS * 5);
+    expect(ipc.taskChat).toHaveBeenCalledTimes(before);
+    useUI.setState({ windowless: false });
+    await tick(CHAT_REFRESH_MS);
+    expect(ipc.taskChat).toHaveBeenCalledTimes(before + 1);
     await act(async () => root.render(null));
     const asked = ipc.taskChat.mock.calls.length;
     await tick(CHAT_REFRESH_MS * 5);
     expect(ipc.taskChat).toHaveBeenCalledTimes(asked);
+  });
+
+  it("keeps what is on screen in place when the oldest turn falls off", async () => {
+    const turns: ChatTurn[] = ["a", "b", "c"].map((text, n) => ({ role: "assistant", text, ts: `2026-01-01T00:00:0${n}Z` }));
+    ipc.taskChat.mockResolvedValue(turns);
+    await mount();
+    const kept = q("panel-turn")[1];
+    ipc.taskChat.mockResolvedValue([...turns.slice(1), { role: "assistant", text: "d", ts: "2026-01-01T00:00:09Z" }]);
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-turn").map(t => t.textContent?.trim())).toEqual(["b", "c", "d"]);
+    expect(q("panel-turn")[0]).toBe(kept);
+  });
+
+  it("shows a diagram as its source", async () => {
+    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: "```mermaid\ngraph TD; A-->B\n```\n\n<div class=\"mermaid-block\" data-mermaid=\"%\"></div>" }]);
+    await mount();
+    expect(host.querySelector("pre")?.textContent).toContain("graph TD; A-->B");
   });
 
   it("never fetches a picture an agent's reply names", async () => {
@@ -122,8 +149,7 @@ describe("an agent's conversation", () => {
 });
 
 describe("answering the question it asks", () => {
-  it("shows the options, sends the one chosen and clears the wait", async () => {
-    useApp.getState().patchTab("coder", "t1", { unread: { reason: "attention" } } as never);
+  it("shows the options and sends the one chosen", async () => {
     ipc.attentionQuestion.mockResolvedValue(QUESTION);
     await mount();
     expect(q("panel-chat-question")[0].textContent).toContain("rm -r build");
@@ -132,19 +158,16 @@ describe("answering the question it asks", () => {
     await act(async () => q("panel-chat-option")[1].click());
     await tick();
     expect(ipc.attentionAnswer).toHaveBeenCalledExactlyOnceWith("coder", "q1", "Mg==");
-    expect(getTerminalTab("coder", "t1").unread ?? null).toBeNull();
     expect(q("panel-chat-question")).toHaveLength(0);
   });
 
-  it("a question answered elsewhere says it changed, and keeps the wait", async () => {
-    useApp.getState().patchTab("coder", "t1", { unread: { reason: "attention" } } as never);
+  it("a question answered elsewhere says it changed", async () => {
     ipc.attentionQuestion.mockResolvedValue(QUESTION);
     ipc.attentionAnswer.mockRejectedValue("stale");
     await mount();
     await act(async () => q("panel-chat-option")[0].click());
     await tick();
     expect(q("panel-chat-note")[0].textContent).toContain("changed");
-    expect(getTerminalTab("coder", "t1").unread?.reason).toBe("attention");
   });
 
   it("does not type a message into a menu", async () => {
@@ -168,6 +191,23 @@ describe("writing to it", () => {
     rpc.sendPromptHandler.mockResolvedValue({ mode: "queued", capable: true, tabId: "t1" });
     await write("and one more");
     expect(q("panel-chat-note")[0].textContent).toContain("finishes");
+  });
+
+  it("sends on Enter, but not on the one that picks a word from an input method", async () => {
+    await mount();
+    const box = q<HTMLTextAreaElement>("panel-chat-input")[0];
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "hello");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = (init: KeyboardEventInit) => act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })); });
+    await enter({ keyCode: 229 });
+    await enter({ isComposing: true });
+    await enter({ shiftKey: true });
+    expect(rpc.sendPromptHandler).not.toHaveBeenCalled();
+    await enter({ keyCode: 13 });
+    await tick();
+    expect(rpc.sendPromptHandler).toHaveBeenCalledTimes(1);
   });
 
   it("sends nothing for an empty box", async () => {

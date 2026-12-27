@@ -220,8 +220,9 @@ export function App() {
     // A phone opened a task's chat or terminal (remote_server.rs
     // seen_by_phone): what it finished is read, as a visit here reads it.
     const unlistenRemoteSeen = listen<string>("remote://seen", (e) => useApp.getState().markSeenRemotely(e.payload));
-    // A phone answered the question on a tab's screen: clear its "Needs you"
-    // as typing here would (after a deny the agent never works again to).
+    // A phone, the needs-you panel or a conversation in a program's panel
+    // answered the question on a tab's screen: clear its "Needs you" as
+    // typing here would (after a deny the agent never works again to).
     const unlistenRemoteAnswered = listen<{ taskId: string; pty: string }>("remote://answered", (e) => {
       const s = useApp.getState();
       const tab = (s.tabs[e.payload.taskId] ?? []).find((t) => t.type === "terminal" && t.ptyId === e.payload.pty);

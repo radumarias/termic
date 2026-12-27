@@ -64,11 +64,11 @@ The conversation view (`PanelChat.tsx`) is the one a phone has
 ([remote.md](remote.md)): turns read from the agent's own transcript
 (`task_chat`), the question on its screen (`attention_question` /
 `attention_answer`), and a box to write in. It reads every 1.5 s, and only
-while it is on screen. A message goes in the way `termic send` does, so it
+while it is on screen (not in windowless mode). A message goes in the way `termic send` does, so it
 queues behind a turn that runs. While the agent asks something the box refuses
 to send, because words typed at a menu would pick something from it. An agent
 whose transcript Termic cannot read has no turns here, only its question and
-the box. Pictures in a reply are left out: loading one would tell its server
+the box. A diagram in a reply stays its source. Pictures are left out: loading one would tell its server
 whatever an agent was talked into putting in the address.
 
 ## Who may do what
