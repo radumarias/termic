@@ -4,7 +4,7 @@ import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, CornerLeftUp, Lock } from "lucide-react";
 import { panelPress, type Panel, type PanelItem, type PanelTask } from "@/lib/ipc";
-import { settled, usePanels } from "@/store/panels";
+import { moved, settled, usePanels } from "@/store/panels";
 import { useApp } from "@/store/app";
 import { usePrefs } from "@/store/prefs";
 import { useTaskLabel } from "@/lib/taskLabel";
@@ -32,6 +32,8 @@ export function PanelTab({ owner, taskId }: {
 
   // Only while the program lists it: it may close a conversation, too.
   const open = panel.sections.flatMap(s => s.items).flatMap(i => i.tasks ?? []).find(x => x.task === chat && !x.locked);
+  // Not kept: it would open by itself when the program lists it again.
+  if (chat && !open) setChat(null);
   if (chat && open) {
     return (
       <Suspense fallback={null}>
@@ -43,7 +45,10 @@ export function PanelTab({ owner, taskId }: {
   const press = (item: PanelItem, button: string) => {
     if (!settled(owner)) return;
     setMissed(null);
-    panelPress(owner, item.id, item.version ?? "", button).catch(() => setMissed(panel));
+    panelPress(owner, item.id, item.version ?? "", button).catch(() => {
+      moved(owner);
+      setMissed(usePanels.getState().byOwner[owner]?.panel ?? null);
+    });
   };
   const sections = panel.sections.filter(s => s.items.length > 0);
   return (

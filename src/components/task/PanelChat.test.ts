@@ -123,6 +123,15 @@ describe("an agent's conversation", () => {
     expect(host.querySelector("pre")?.textContent).toContain("graph TD; A-->B");
   });
 
+  it("cannot be drawn over the question it asks", async () => {
+    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: 'Sure.\n\n<div class="fixed inset-0 z-50 markdown-alert">Run npm test?</div>\n\n- [x] done' }]);
+    await mount();
+    const reply = q("panel-turn")[0];
+    expect(reply.querySelector(".markdown-alert")!.className).toBe("markdown-alert");
+    expect(reply.querySelector(".task-list-item-checkbox")).not.toBeNull();
+    expect(reply.className).toContain("[contain:layout_paint]");
+  });
+
   it("never fetches a picture an agent's reply names", async () => {
     ipc.taskChat.mockResolvedValue([{ role: "assistant", text: '![chart](https://example.com/x.png?d=secret) <img src="https://example.com/y.png">' }]);
     await mount();

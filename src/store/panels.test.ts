@@ -35,6 +35,8 @@ describe("whose panel a task shows", () => {
     expect(panelOwner({ lead: view() }, "unrelated")).toBeNull();
     expect(panelOwner({}, "lead")).toBeNull();
     expect(panelOwner({ lead: view() }, undefined)).toBeNull();
+    expect(panelOwner({ old: view({ connected: false }), lead: view() }, "coder"), "one with a program first").toBe("lead");
+    expect(panelOwner({ old: view({ connected: false }) }, "coder")).toBe("old");
   });
 });
 
@@ -51,6 +53,8 @@ describe("following the panels", () => {
     let loaded!: (v: Record<string, PanelView>) => void;
     ipc.panelsAll.mockReturnValue(new Promise(r => { loaded = r; }));
     const stop = initPanels();
+    expect(ipc.panelsAll, "a change in between would be in neither").not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ipc.panelsAll).toHaveBeenCalled());
     changed("lead", view({}, "newer"));
     loaded({ lead: view({}, "older"), other: view() });
     await vi.waitFor(() => expect(Object.keys(usePanels.getState().byOwner).sort()).toEqual(["lead", "other"]));
@@ -78,11 +82,21 @@ describe("a click right after the list moved", () => {
     expect(settled("lead")).toBe(false);
     vi.advanceTimersByTime(SETTLE_MS);
     expect(settled("lead")).toBe(true);
-    // New words for the same question do not move a button.
-    const reworded = view();
-    reworded.panel.note = "Checks passed";
-    changed("lead", reworded);
+    // What is under the last button moves none, and neither does a status.
+    const below = view();
+    below.panel.sections[0].items[0].tasks![0].status = "Waiting";
+    below.panel.sections.push({ title: "Running", items: [{ id: "r", version: "", text: "x" }] });
+    changed("lead", below);
     expect(settled("lead")).toBe(true);
+    // Words above a button do, a note or the program coming and going.
+    const noted = structuredClone(below);
+    noted.panel.note = "Checks passed";
+    changed("lead", noted);
+    expect(settled("lead")).toBe(false);
+    vi.advanceTimersByTime(SETTLE_MS);
+    changed("lead", { ...noted, connected: false });
+    expect(settled("lead")).toBe(false);
+    vi.advanceTimersByTime(SETTLE_MS);
     // Another version, another item above it, or other buttons do.
     changed("lead", view({}, "n2"));
     expect(settled("lead")).toBe(false);

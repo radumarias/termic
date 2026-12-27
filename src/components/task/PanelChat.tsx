@@ -194,7 +194,7 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
 function Reply({ text }: { text: string }) {
   const html = useMemo(() => replyHtml(text), [text]);
   return (
-    <div data-testid="panel-turn" data-role="assistant" className="markdown-body mb-3"
+    <div data-testid="panel-turn" data-role="assistant" className="markdown-body mb-3 [contain:layout_paint]"
       style={{ "--md-size": "13px", "--md-leading": 1.5, padding: 0 } as React.CSSProperties}
       onClick={e => {
         const link = (e.target as Element).closest("a");
@@ -208,16 +208,24 @@ function Reply({ text }: { text: string }) {
   );
 }
 
+/** The classes markdown itself uses. Any other that an agent writes could be
+ *  one of the app's own, such as those that lay a box over the whole window. */
+const MARKDOWN_CLASS = /^(language|markdown-alert|task-list|contains-task-list|footnote|math|md|front-matter|fm)/;
+
 /** An agent's reply, sanitized as the markdown preview does it. Without its
  *  pictures: fetching one tells its server what the address says, and an
  *  agent that read something hostile could be made to write that address.
- *  A diagram stays its source: only the preview draws those. */
+ *  A diagram stays its source: only the preview draws those. And with nothing
+ *  that could cover the question the agent asks below it. */
 function replyHtml(text: string): string {
   // Inert, so nothing loads before the pictures are out.
   const doc = document.createElement("template");
   doc.innerHTML = renderSanitized(text);
   claim(doc.content);
   for (const img of Array.from(doc.content.querySelectorAll("img"))) img.replaceWith(img.alt);
+  for (const el of Array.from(doc.content.querySelectorAll("[class]"))) {
+    el.setAttribute("class", Array.from(el.classList).filter(c => MARKDOWN_CLASS.test(c)).join(" "));
+  }
   for (const el of Array.from(doc.content.querySelectorAll<HTMLElement>("[data-mermaid]"))) {
     const pre = document.createElement("pre");
     try { pre.textContent = decodeURIComponent(el.dataset.mermaid ?? ""); } catch { /* not ours */ }

@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { sameList, waitingTasks } from "./attentionPanel";
+import { answers, sameList, waitingTasks } from "./attentionPanel";
+
+describe("the answers a button can give", () => {
+  const ask = (...labels: string[]) => answers({ id: "q", kind: "menu", title: "", body: "", options: labels.map(label => ({ label, keys: "", selected: false })) }).map(a => a.label);
+
+  it("are the ones that need no typing, without their explanation", () => {
+    expect(ask("Yes", "No · and tell it why", "Type something.", "Chat about this")).toEqual(["Yes", "No"]);
+    expect(answers(null)).toEqual([]);
+  });
+
+  it("are none for a list to tick, which one press does not answer", () => {
+    expect(ask("[✔] Pizza", "[ ] Tacos", "[ ] Type something")).toEqual([]);
+  });
+});
 
 describe("the needs-you panel's list", () => {
   const term = (extra: Record<string, unknown> = {}) => ({ type: "terminal", id: "x", ...extra });

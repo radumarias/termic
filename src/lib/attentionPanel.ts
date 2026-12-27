@@ -9,9 +9,10 @@ import { aggregateTabsState } from "@/lib/cliAgentState";
 export interface WaitingTask { taskId: string; name: string; project: string; asking?: boolean }
 
 /** The answers a button can give, with the words to put on it. Not the ones
- *  that open the agent's own text box. */
+ *  that open the agent's own text box, and none of a list to tick: a press
+ *  there ticks one, and the agent goes on waiting for the rest. */
 export const answers = (q: AgentQuestion | null | undefined) =>
-  (q?.options ?? [])
+  (q?.options.some(o => /^\[[ ✔]\]/.test(o.label)) ? [] : q?.options ?? [])
     .filter(o => !/^(type something\.?|chat about this)$/i.test(o.label.trim()))
     .map(option => ({ label: option.label.split(" · ")[0], option }));
 

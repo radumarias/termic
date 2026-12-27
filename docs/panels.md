@@ -24,7 +24,7 @@ Keep `termic panel <TASK>` running. It speaks JSON, one object a line:
 (on one line when you send it). `title` names the tab. A panel may carry a
 `note`, shown above the list, and an item a `detail`, shown under its text.
 `termic help panel` has every field and the exit codes, and `check_panel` in
-`termic-proto/src/lib.rs` the limits.
+`termic-proto/src/lib.rs` the limits. A whole panel is at most 1 MB.
 
 | Event | When |
 |---|---|
@@ -55,8 +55,8 @@ on when a question comes. A count on the tab says how many items wait for an
 answer. Nothing opens or takes focus by itself.
 
 - A click within `SETTLE_MS` of the list moving is dropped: it was aimed at
-  what stood there before. Changes to text do not count, only to what can be
-  pressed (`src/store/panels.ts`).
+  what stood there before. Everything above the last button counts, a note
+  too, because it moves the buttons (`src/store/panels.ts`).
 - A press names the version the window showed. Rust refuses it as stale when
   the panel has moved on since, and the panel says so.
 
@@ -68,7 +68,10 @@ while it is on screen (not in windowless mode). A message goes in the way `termi
 queues behind a turn that runs. While the agent asks something the box refuses
 to send, because words typed at a menu would pick something from it. An agent
 whose transcript Termic cannot read has no turns here, only its question and
-the box. A diagram in a reply stays its source. Pictures are left out: loading one would tell its server
+the box. A list to tick has no buttons
+here, only the terminal can send one. A diagram in a reply stays its source,
+and only markdown's own classes are kept: with the app's, a reply could draw
+over the question below it. Pictures are left out: loading one would tell its server
 whatever an agent was talked into putting in the address.
 
 ## Who may do what

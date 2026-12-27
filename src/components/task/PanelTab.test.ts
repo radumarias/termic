@@ -99,10 +99,22 @@ describe("the panel tab", () => {
   });
 
   it("says so when the click came too late", async () => {
-    ipc.panelPress.mockRejectedValue("stale");
+    // As it goes: the next list is here before the answer to the click.
+    ipc.panelPress.mockImplementation(async () => {
+      const next = view();
+      next.panel.sections[0].items[0].version = "n2";
+      usePanels.setState({ byOwner: { lead: next }, movedAt: { lead: 0 } });
+      throw "stale";
+    });
     await show(view());
     await act(async () => q("panel-button")[0].click());
     expect(q("panel-stale")).toHaveLength(1);
+    // It pushed the buttons down.
+    ipc.panelPress.mockClear();
+    await act(async () => q("panel-button")[0].click());
+    expect(ipc.panelPress).not.toHaveBeenCalled();
+    await show(view());
+    expect(q("panel-stale"), "gone with the next list").toHaveLength(0);
   });
 
   it("keeps the last list readable, with nothing to press, once the program is gone", async () => {
@@ -132,6 +144,8 @@ describe("the panel tab", () => {
     locked.panel.sections[0].items[0].tasks![0].locked = true;
     await show(locked);
     expect(q("chat")).toHaveLength(0);
+    await show(view());
+    expect(q("chat"), "nothing opens by itself").toHaveLength(0);
   });
 
   it("from an agent's task, leads back to the one that owns the panel", async () => {

@@ -6,7 +6,7 @@ use crate::{CliError, Output};
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use termic_proto as proto;
-use termic_proto::{exit_code, PanelLine};
+use termic_proto::{exit_code, PanelEvent, PanelLine};
 
 /// Run the session on an already-authenticated connection, until stdin
 /// closes or Termic quits.
@@ -23,7 +23,11 @@ pub fn run(mut conn: Conn, token: &str, cmd: proto::Command) -> Result<Output, C
         let mut writer = writer;
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
-            if !line.trim().is_empty() && writeln!(writer, "{line}").is_err() {
+            // Termic would end the connection over it.
+            if let Some(message) = too_long(&line) {
+                let event = PanelEvent::Error { message };
+                let _ = say(&serde_json::to_string(&event).unwrap_or_default());
+            } else if !line.trim().is_empty() && writeln!(writer, "{line}").is_err() {
                 return;
             }
         }
@@ -53,10 +57,30 @@ fn show(line: &str) -> Result<(), CliError> {
             reply_to_result(*reply)?;
             Err(CliError::new(exit_code::ERROR, "unexpected reply to panel"))
         }
-        PanelLine::Event(_) => {
-            let mut out = std::io::stdout().lock();
-            // The program that read this is gone.
-            writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| CliError::new(exit_code::ERROR, e.to_string()))
-        }
+        // An error: the program that read this is gone.
+        PanelLine::Event(_) => say(line).map_err(|e| CliError::new(exit_code::ERROR, e.to_string())),
+    }
+}
+
+fn say(line: &str) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{line}")?;
+    out.flush()
+}
+
+fn too_long(line: &str) -> Option<String> {
+    let max = proto::MAX_LINE_BYTES as usize;
+    (line.len() >= max).then(|| format!("the panel is {} bytes, and at most {max} fit", line.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_too_long_to_send_is_answered_here() {
+        let max = proto::MAX_LINE_BYTES as usize;
+        assert!(too_long(&"x".repeat(max - 1)).is_none(), "with its line end it just fits");
+        assert!(too_long(&"x".repeat(max)).unwrap().contains(&max.to_string()));
     }
 }
