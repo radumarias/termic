@@ -55,9 +55,10 @@ on when a question comes. A panel whose own task is archived shows nowhere. A
 count on the tab says how many items wait for an answer. Nothing opens or
 takes focus by itself.
 
-- A click within `SETTLE_MS` of the list moving is dropped: it was aimed at
-  what stood there before. Everything above the last button counts, a note
-  too, because it moves the buttons (`src/store/panels.ts`).
+- A click within `SETTLE_MS` of a button moving, or of what it answers
+  changing, is dropped: it was aimed at what stood there before. The places
+  are measured after each draw (`src/hooks/useSettled.ts`), because anything
+  above a button moves it. The options in the conversation view obey it too.
 - A press names the version the window showed. Rust refuses it as stale when
   the panel has moved on since, and the panel says so.
 
@@ -74,7 +75,8 @@ whose transcript Termic cannot read has no turns here, only its question and
 the box. A list to tick has no buttons
 here, only the terminal can send one. An answered question keeps its buttons
 off until the agent's screen moves on, for at most `ANSWERED_MS`: a second
-click would type into whatever comes next.
+click would type into whatever comes next. The question is polled apart from
+the turns, which an agent on a slow server can take long to send.
 
 An agent's reply is hostile input. It is sanitized as the markdown preview
 does it, and its box is `contain: layout paint`, so that the app's own classes
@@ -105,5 +107,5 @@ can write to the coordinator's files as well.
 | The command | `termic-cli/src/panel.rs` |
 | The connection | `open_panel` / `run_panel_session` in `src-tauri/src/cli_server.rs` |
 | Who has which panel, presses | `src-tauri/src/panels.rs` |
-| Window | `src/store/panels.ts`, `PanelTab.tsx`, `PanelChat.tsx` |
+| Window | `src/store/panels.ts`, `src/hooks/useSettled.ts`, `PanelTab.tsx`, `PanelChat.tsx` |
 | Whole flow, with the real CLI | `e2e/specs/panel.e2e.ts` |

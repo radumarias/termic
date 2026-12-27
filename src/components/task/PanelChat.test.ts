@@ -22,6 +22,8 @@ import { usePanels } from "@/store/panels";
 import { useUI } from "@/store/ui";
 import { makeTask, makeTerminalTab, resetAppStore, seedTab } from "@/test-utils/store";
 import type { ChatTurn } from "@/lib/ipc";
+import { SETTLE_MS } from "@/hooks/useSettled";
+import { fakeLayout } from "@/test-utils/layout";
 import PanelChat, { ANSWERED_MS, CHAT_REFRESH_MS } from "./PanelChat";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -42,7 +44,7 @@ const QUESTION = { id: "q1", kind: "menu", title: "Run this command?", body: "rm
 
 const mount = async () => {
   await act(async () => root.render(createElement(PanelChat, { taskId: "coder", label: "Coder", onBack })));
-  await tick();
+  await tick(SETTLE_MS);
 };
 const write = async (text: string) => {
   const box = q<HTMLTextAreaElement>("panel-chat-input")[0];
@@ -55,6 +57,7 @@ const write = async (text: string) => {
 };
 
 beforeEach(async () => {
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   vi.useFakeTimers();
   await i18n.changeLanguage("en");
@@ -63,7 +66,8 @@ beforeEach(async () => {
   ipc.attentionAnswer.mockResolvedValue(undefined);
   rpc.sendPromptHandler.mockResolvedValue({ mode: "delivered", capable: true, tabId: "t1" });
   resetAppStore();
-  usePanels.setState({ drafts: {} });
+  usePanels.setState({ drafts: {}, answered: {} });
+  fakeLayout();
   useApp.setState({ tasks: [makeTask({ id: "coder", name: "coder-1" })] });
   seedTab("coder", makeTerminalTab({ id: "t1", is_default: true }));
   onBack = vi.fn();
@@ -152,6 +156,9 @@ describe("an agent's conversation", () => {
     const [web, file] = Array.from(host.querySelectorAll('[data-testid="panel-turn"] a'));
     expect(click(web)).toBe(true);
     expect(ipc.openPath).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    act(() => { file.dispatchEvent(middle); });
+    expect(middle.defaultPrevented).toBe(true);
     expect(click(file), "the window itself never navigates").toBe(true);
     expect(ipc.openPath).toHaveBeenCalledTimes(1);
   });
@@ -164,8 +171,11 @@ describe("an agent's conversation", () => {
 
   it("says so when it can no longer be read", async () => {
     await mount();
+    const scroller = q("panel-turn")[0].parentElement!;
+    Object.defineProperty(scroller, "scrollHeight", { value: 900 });
     ipc.taskChat.mockRejectedValue("the server is offline");
     await tick(CHAT_REFRESH_MS);
+    expect(scroller.scrollTop, "in view, under the last turn").toBe(900);
     expect(q("panel-turn")).toHaveLength(4);
     expect(q("panel-chat-problem")[0].textContent).toContain("the server is offline");
     ipc.taskChat.mockResolvedValue(TURNS);
@@ -194,6 +204,10 @@ describe("answering the question it asks", () => {
     await tick(CHAT_REFRESH_MS);
     expect(q("panel-chat-option").every(b => (b as HTMLButtonElement).disabled)).toBe(true);
     expect(q("panel-chat-question")[0].textContent).toContain("Sent");
+    // Not even after a look at the files.
+    await act(async () => root.render(null));
+    await mount();
+    expect(q("panel-chat-option").every(b => (b as HTMLButtonElement).disabled)).toBe(true);
     // It never took the keys, or asks the same again.
     await tick(ANSWERED_MS);
     await tick(CHAT_REFRESH_MS);
@@ -205,6 +219,31 @@ describe("answering the question it asks", () => {
     ipc.attentionQuestion.mockResolvedValue(QUESTION);
     await tick(CHAT_REFRESH_MS);
     expect(q("panel-chat-option").every(b => !(b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it("ignores a click aimed at the question before this one", async () => {
+    ipc.attentionQuestion.mockResolvedValue({ ...QUESTION, id: "q0", title: "Read this file?" });
+    await mount();
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await tick(CHAT_REFRESH_MS - SETTLE_MS);
+    expect(q("panel-chat-question")[0].textContent).toContain("Run this command?");
+    await act(async () => q("panel-chat-option")[0].click());
+    expect(ipc.attentionAnswer).not.toHaveBeenCalled();
+    await tick(SETTLE_MS);
+    await act(async () => q("panel-chat-option")[0].click());
+    expect(ipc.attentionAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows and answers a question though the conversation is slow to read", async () => {
+    ipc.taskChat.mockReturnValue(new Promise(() => {}));
+    await mount();
+    await write("carry on");
+    expect(q<HTMLButtonElement>("panel-chat-send")[0].disabled).toBe(false);
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await tick(CHAT_REFRESH_MS);
+    await tick(SETTLE_MS);
+    await act(async () => q("panel-chat-option")[0].click());
+    expect(ipc.attentionAnswer).toHaveBeenCalledTimes(1);
   });
 
   it("a question answered elsewhere says it changed", async () => {

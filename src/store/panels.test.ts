@@ -1,5 +1,5 @@
 // The panels a program shows through `termic panel` (src-tauri/src/panels.rs):
-// whose tab a task sees, and when a click is too close to a change to trust.
+// whose tab a task sees, and which conversation stays open in it.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const handlers = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 const ipc = vi.hoisted(() => ({ panelsAll: vi.fn() }));
 vi.mock("@/lib/ipc", () => ipc);
 
-import { initPanels, panelAsks, panelOwners, settled, usePanels, SETTLE_MS } from "./panels";
+import { initPanels, panelAsks, panelOwners, usePanels } from "./panels";
 import type { PanelView } from "@/lib/ipc";
 
 const view = (over: Partial<PanelView> = {}, version = "n1"): PanelView => ({
@@ -22,7 +22,7 @@ const changed = (owner: string, v: PanelView | null) => handlers.get("panels://c
 beforeEach(() => {
   vi.useRealTimers();
   handlers.clear();
-  usePanels.setState({ byOwner: {}, movedAt: {}, chats: {}, drafts: {} });
+  usePanels.setState({ byOwner: {}, chats: {}, drafts: {}, answered: {} });
   ipc.panelsAll.mockReset().mockResolvedValue({});
 });
 
@@ -67,7 +67,6 @@ describe("following the panels", () => {
     changed("lead", view());
     changed("lead", null);
     expect(usePanels.getState().byOwner).toEqual({});
-    expect(usePanels.getState().movedAt).toEqual({});
     // One the first load still names stays gone.
     await Promise.resolve();
     expect(usePanels.getState().byOwner).toEqual({});
@@ -86,39 +85,5 @@ describe("the conversation that is open", () => {
       changed("lead", without);
       expect(usePanels.getState().chats, "and does not open by itself later").toEqual({ other: "x" });
     }
-  });
-});
-
-describe("a click right after the list moved", () => {
-  it("waits only when what can be clicked changed", () => {
-    vi.useFakeTimers({ now: 10_000 });
-    initPanels();
-    changed("lead", view());
-    expect(settled("lead")).toBe(false);
-    vi.advanceTimersByTime(SETTLE_MS);
-    expect(settled("lead")).toBe(true);
-    // What is under the last button moves none, and neither does a status.
-    const below = view();
-    below.panel.sections[0].items[0].tasks![0].status = "Waiting";
-    below.panel.sections.push({ title: "Running", items: [{ id: "r", version: "", text: "x" }] });
-    changed("lead", below);
-    expect(settled("lead")).toBe(true);
-    // Words above a button do, a note or the program coming and going.
-    const noted = structuredClone(below);
-    noted.panel.note = "Checks passed";
-    changed("lead", noted);
-    expect(settled("lead")).toBe(false);
-    vi.advanceTimersByTime(SETTLE_MS);
-    changed("lead", { ...noted, connected: false });
-    expect(settled("lead")).toBe(false);
-    vi.advanceTimersByTime(SETTLE_MS);
-    // Another version, another item above it, or other buttons do.
-    changed("lead", view({}, "n2"));
-    expect(settled("lead")).toBe(false);
-    vi.advanceTimersByTime(SETTLE_MS);
-    const above = view({}, "n2");
-    above.panel.sections.unshift({ title: "Running", items: [{ id: "r", version: "", text: "x" }] });
-    changed("lead", above);
-    expect(settled("lead")).toBe(false);
   });
 });

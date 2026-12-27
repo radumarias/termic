@@ -1,12 +1,13 @@
 // The tab a program fills through `termic panel` (docs/panels.md): its lists,
 // the buttons that answer it, and the way into each task's conversation.
-import { lazy, Suspense, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, CornerLeftUp, Lock } from "lucide-react";
 import { panelPress, type Panel, type PanelItem, type PanelTask } from "@/lib/ipc";
-import { moved, openChat, readable, settled, usePanels } from "@/store/panels";
+import { openChat, readable, usePanels } from "@/store/panels";
 import { useApp } from "@/store/app";
 import { usePrefs } from "@/store/prefs";
+import { useSettled } from "@/hooks/useSettled";
 import { useTaskLabel } from "@/lib/taskLabel";
 import { selectStatusRowBadge, selectStatusRowDelegated } from "@/store/sidebarTabs";
 import { TaskWorkBadge } from "@/components/TaskWorkBadge";
@@ -27,10 +28,9 @@ export function PanelTab({ owner, taskId }: {
   const chat = usePanels(s => s.chats[owner]);
   // The panel a click came too late for; the next one clears it.
   const [missed, setMissed] = useState<Panel | null>(null);
-  const stale = !!missed && missed === view?.panel;
-  // The notice pushes the buttons down when it comes and up when it goes, and
-  // closing a conversation puts them under the pointer.
-  useLayoutEffect(() => moved(owner), [owner, stale, chat]);
+  const box = useRef<HTMLDivElement>(null);
+  const settled = useSettled(box, JSON.stringify(view?.panel.sections.flatMap(s => s.items)
+    .filter(i => i.buttons?.length).map(i => [i.id, i.version, i.text, i.detail, i.buttons])));
   if (!view) return null;
   const { panel, connected, pending } = view;
 
@@ -45,14 +45,14 @@ export function PanelTab({ owner, taskId }: {
   }
 
   const press = (item: PanelItem, button: string) => {
-    if (!settled(owner)) return;
+    if (!settled()) return;
     setMissed(null);
     panelPress(owner, item.id, item.version ?? "", button)
       .catch(() => setMissed(usePanels.getState().byOwner[owner]?.panel ?? null));
   };
   const sections = panel.sections.filter(s => s.items.length > 0);
   return (
-    <div data-testid="panel" data-selectable className="min-h-0 flex-1 overflow-auto px-3 py-3 text-[13px] text-[var(--color-fg)]">
+    <div ref={box} data-testid="panel" data-selectable className="min-h-0 flex-1 overflow-auto px-3 py-3 text-[13px] text-[var(--color-fg)]">
       {owner !== taskId && ownerName && (
         <button type="button" data-testid="panel-owner" title={t("panel.ownerTip")}
           onClick={() => useApp.getState().setActiveTask(owner)}
@@ -63,7 +63,7 @@ export function PanelTab({ owner, taskId }: {
       )}
       {!connected && <Notice id="panel-offline">{t("panel.offline", { title: panel.title })}</Notice>}
       {panel.note && <Notice id="panel-note">{panel.note}</Notice>}
-      {stale && <Notice id="panel-stale">{t("panel.stale")}</Notice>}
+      {missed === panel && <Notice id="panel-stale">{t("panel.stale")}</Notice>}
       {sections.length === 0 && <div className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.empty")}</div>}
       {sections.map((s, n) => (
         <section key={n} data-testid="panel-section" data-title={s.title} className="mb-4">
@@ -99,7 +99,7 @@ function Item({ item, sent, connected, onPress, onOpen }: {
       {buttons.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {buttons.map((b, n) => (
-            <Button key={b.id} size="sm" variant={n === 0 ? "primary" : "secondary"} data-testid="panel-button"
+            <Button key={b.id} size="sm" variant={n === 0 ? "primary" : "secondary"} data-testid="panel-button" data-answers
               disabled={sent || !connected} onClick={() => onPress(b.id)}>
               {b.label}
             </Button>

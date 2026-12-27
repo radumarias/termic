@@ -203,8 +203,11 @@ class Program {
     await waitVisible('[data-testid="panel-chat-question"]');
     expect(await browser.execute(() => [...document.querySelectorAll('[data-testid="panel-chat-option"]')].map(b => b.textContent))).toEqual(["Yes", "No"]);
     await snap("panel-question.png");
-    await clickPresent('[data-testid="panel-chat-option"]');
-    await browser.waitUntil(() => existsSync(path.join(dir, "picked")), { timeout: 10_000, timeoutMsg: "the answer never reached the agent" });
+    // Tried until it is taken: right after the question shows, a click is not.
+    await browser.waitUntil(async () => {
+      await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-testid="panel-chat-option"]')?.click());
+      return existsSync(path.join(dir, "picked"));
+    }, { timeout: 10_000, timeoutMsg: "the answer never reached the agent" });
     expect(readFileSync(path.join(dir, "picked"), "utf8").trim()).toBe("picked");
     await waitGone('[data-testid="panel-chat-question"]');
   });

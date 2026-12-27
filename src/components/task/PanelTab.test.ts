@@ -21,11 +21,14 @@ import { usePanelOwner, usePanels } from "@/store/panels";
 import { usePrefs } from "@/store/prefs";
 import { makeTask, resetAppStore } from "@/test-utils/store";
 import type { PanelView } from "@/lib/ipc";
+import { SETTLE_MS } from "@/hooks/useSettled";
+import { fakeLayout } from "@/test-utils/layout";
 import { PanelTab } from "./PanelTab";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
 let host: HTMLDivElement;
+let now = 10_000;
 const q = (id: string) => Array.from(host.querySelectorAll<HTMLButtonElement>(`[data-testid="${id}"]`));
 
 const view = (over: Partial<PanelView> = {}): PanelView => ({
@@ -40,17 +43,22 @@ const view = (over: Partial<PanelView> = {}): PanelView => ({
   },
   ...over,
 });
-const show = async (v: PanelView, active = "lead", movedAt = 0) => {
+/** Show it, and let it stand long enough for a click to count. */
+const show = async (v: PanelView, active = "lead", wait = SETTLE_MS) => {
   await act(async () => root.render(createElement(PanelTab, { owner: "lead", taskId: active })));
-  await act(async () => usePanels.setState({ byOwner: { lead: v }, movedAt: { lead: movedAt } }));
+  await act(async () => usePanels.setState({ byOwner: { lead: v } }));
+  now += wait;
 };
 
 beforeEach(async () => {
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   ipc.panelPress.mockResolvedValue(undefined);
   await i18n.changeLanguage("en");
   resetAppStore();
-  usePanels.setState({ byOwner: {}, movedAt: {}, chats: {}, drafts: {} });
+  usePanels.setState({ byOwner: {}, chats: {}, drafts: {}, answered: {} });
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  fakeLayout();
   useApp.setState({ tasks: [makeTask({ id: "lead", name: "Lead", branch: "lead-branch" }), makeTask({ id: "coder", name: "coder-1" }), makeTask({ id: "rev", name: "rev-1" })] });
   host = document.createElement("div");
   document.body.append(host);
@@ -86,9 +94,30 @@ describe("the panel tab", () => {
   });
 
   it("ignores a click that lands right as the list moves", async () => {
-    await show(view(), "lead", Date.now());
+    const ignored = async (why: string) => {
+      await act(async () => q("panel-button")[0].click());
+      expect(ipc.panelPress, why).not.toHaveBeenCalled();
+    };
+    await show(view());
+    const reworded = view();
+    reworded.panel.sections[0].items[0].text = "Go ahead?\n1. Drop the page";
+    await show(reworded, "lead", 0);
+    await ignored("it asks something else");
+    await show(view());
+    const split = view();
+    split.panel.sections.unshift({ title: "Soon", items: [{ id: "s", version: "", text: "x" }] });
+    await show(split, "lead", 0);
+    await ignored("pushed down");
+    await show(view());
+    await show(view(), "coder", 0);
+    await ignored("the way back to the lead is above it now");
+    await show(view());
+    // What stands under the buttons moves none of them.
+    const below = view();
+    below.panel.sections[1].items[0].text = "Reviews, 2 of 3";
+    await show(below, "lead", 0);
     await act(async () => q("panel-button")[0].click());
-    expect(ipc.panelPress).not.toHaveBeenCalled();
+    expect(ipc.panelPress).toHaveBeenCalledTimes(1);
   });
 
   it("holds the item's buttons until the program answers", async () => {
@@ -104,7 +133,7 @@ describe("the panel tab", () => {
     ipc.panelPress.mockImplementation(async () => {
       const next = view();
       next.panel.sections[0].items[0].version = "n2";
-      usePanels.setState({ byOwner: { lead: next }, movedAt: { lead: 0 } });
+      usePanels.setState({ byOwner: { lead: next } });
       throw "stale";
     });
     await show(view());
@@ -114,7 +143,7 @@ describe("the panel tab", () => {
     ipc.panelPress.mockClear();
     await act(async () => q("panel-button")[0].click());
     expect(ipc.panelPress).not.toHaveBeenCalled();
-    await show(view());
+    await show(view(), "lead", 0);
     expect(q("panel-stale"), "gone with the next list").toHaveLength(0);
     // Which moved them up again.
     await act(async () => q("panel-button")[0].click());

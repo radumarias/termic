@@ -11,13 +11,29 @@ import { answers } from "@/lib/attentionPanel";
 import { claim, renderSanitized } from "@/lib/markdown/engine";
 import { sendPromptHandler } from "@/lib/cliRpc";
 import { sameJson } from "@/lib/structuralShare";
+import { useSettled } from "@/hooks/useSettled";
 import { useApp } from "@/store/app";
-import { setDraft, usePanels } from "@/store/panels";
+import { setAnswered, setDraft, usePanels } from "@/store/panels";
 import { useUI } from "@/store/ui";
 import { Button } from "@/components/ui/Button";
 
 /** How often the conversation is read again while it is on screen. */
 export const CHAT_REFRESH_MS = 1500;
+
+/** Do `read` now, and again a while after each time it is done. */
+function usePolled(read: () => Promise<unknown>) {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let left = false;
+    const loop = async () => {
+      // Closed to the menu bar, there is nobody to read it.
+      if (!useUI.getState().windowless) await read();
+      if (!left) timer = setTimeout(loop, CHAT_REFRESH_MS);
+    };
+    void loop();
+    return () => { left = true; clearTimeout(timer); };
+  }, [read]);
+}
 
 /** How long an answered question may stay on the agent's screen before it can
  *  be answered again: until then a second click would type into what is next. */
@@ -44,7 +60,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const [problem, setProblem] = useState("");
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
   const [note, setNote] = useState("");
-  const [answered, setAnswered] = useState<{ id: string; at: number } | null>(null);
+  const sent = usePanels(s => !!question && s.answered[taskId]?.id === question.id);
   const draft = usePanels(s => s.drafts[taskId] ?? "");
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -54,34 +70,25 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const look = useCallback(async () => {
     const q = await attentionQuestion(taskId).catch(() => null);
     setQuestion(old => sameJson(old, q) ? old : q);
-    setAnswered(a => a && a.id === q?.id && Date.now() - a.at < ANSWERED_MS ? a : null);
+    const last = usePanels.getState().answered[taskId];
+    if (last && (last.id !== q?.id || Date.now() - last.at >= ANSWERED_MS)) setAnswered(taskId, null);
     return q;
   }, [taskId]);
 
-  const refresh = useCallback(async () => {
-    const chat = taskChat(taskId).then(
-      next => { setTurns(old => sameJson(old, next) ? old : next); setProblem(""); },
-      e => setProblem(String(e)),
-    );
-    await Promise.all([chat, look()]);
-  }, [taskId, look]);
+  const readTurns = useCallback(() => taskChat(taskId).then(
+    next => { setTurns(old => sameJson(old, next) ? old : next); setProblem(""); },
+    e => setProblem(String(e)),
+  ), [taskId]);
 
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let left = false;
-    const loop = async () => {
-      // Closed to the menu bar, there is nobody to read it.
-      if (!useUI.getState().windowless) await refresh();
-      if (!left) timer = setTimeout(loop, CHAT_REFRESH_MS);
-    };
-    void loop();
-    return () => { left = true; clearTimeout(timer); };
-  }, [refresh]);
+  // Apart: the turns of an agent on a slow server can take long to come, and
+  // its question must not wait for them.
+  usePolled(readTurns);
+  usePolled(look);
 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [turns, question, note]);
+  }, [turns, problem, question, sent, note]);
 
   const act = async (what: () => Promise<void>) => {
     if (busy) return;
@@ -90,14 +97,16 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     try { await what(); } finally { setBusy(false); }
   };
 
-  const answer = (q: AgentQuestion, o: AgentQuestionOption) => act(async () => {
+  const footer = useRef<HTMLDivElement>(null);
+  const settled = useSettled(footer, question?.id ?? "");
+  const answer = (q: AgentQuestion, o: AgentQuestionOption) => settled() && void act(async () => {
     try {
       await attentionAnswer(taskId, q.id, o.keys);
-      setAnswered({ id: q.id, at: Date.now() });
+      setAnswered(taskId, { id: q.id, at: Date.now() });
     } catch (e) {
       setNote(e === "stale" ? t("panel.questionChanged") : String(e));
     }
-    await refresh();
+    await look();
   });
 
   const send = () => act(async () => {
@@ -114,11 +123,9 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
       const [, code, why] = /^cli_send:(\w+): (.*)$/s.exec((e as Error).message) ?? [];
       setNote(code === "no_agent" ? t("panel.notRunning", { agent: label }) : why ?? String(e));
     }
-    await refresh();
   });
 
   const options = answers(question);
-  const sent = !!answered && answered.id === question?.id;
   return (
     <div data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--color-border-soft)] px-2">
@@ -141,14 +148,14 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           ? <div data-testid="panel-chat-problem" role="status" className="py-3 text-center text-[var(--color-fg-dim)]">{problem}</div>
           : turns?.length === 0 && <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.noChat")}</div>}
       </div>
-      <div className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
+      <div ref={footer} className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
         {question && (
           <div data-testid="panel-chat-question" className="mb-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-2.5">
             <div>{question.title}</div>
             {question.body && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--color-bg-1)] p-1.5 font-mono text-[11.5px]">{question.body}</pre>}
             <div className="mt-2 flex flex-col gap-1">
               {options.map(({ label: text, option }) => (
-                <button key={option.keys} type="button" data-testid="panel-chat-option" disabled={busy || sent} onClick={() => void answer(question, option)}
+                <button key={option.keys} type="button" data-testid="panel-chat-option" data-answers disabled={busy || sent} onClick={() => answer(question, option)}
                   className="rounded-md border border-[var(--color-border-soft)] px-2 py-1 text-left hover:bg-[var(--color-hover)] disabled:opacity-50">
                   {text}
                 </button>
@@ -203,19 +210,21 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
 
 function Reply({ text }: { text: string }) {
   const html = useMemo(() => replyHtml(text), [text]);
+  const follow = (e: React.MouseEvent) => {
+    const link = (e.target as Element).closest("a");
+    if (!link) return;
+    // This window never goes anywhere itself.
+    e.preventDefault();
+    const href = link.getAttribute("href") ?? "";
+    if (/^(https?|mailto):/i.test(href)) void openPath(href);
+  };
   // Contained: an agent can write any of the app's classes, and with those of
   // a dialog it could draw over the question it asks below.
   return (
     <div data-testid="panel-turn" data-role="assistant" className="markdown-body mb-3 [contain:layout_paint]"
       style={{ "--md-size": "13px", "--md-leading": 1.5, padding: 0 } as React.CSSProperties}
-      onClick={e => {
-        const link = (e.target as Element).closest("a");
-        if (!link) return;
-        // This window never goes anywhere itself.
-        e.preventDefault();
-        const href = link.getAttribute("href") ?? "";
-        if (/^(https?|mailto):/i.test(href)) void openPath(href);
-      }}
+      onClick={follow}
+      onAuxClick={e => { if (e.button === 1) follow(e); }}
       dangerouslySetInnerHTML={{ __html: html }} />
   );
 }
@@ -232,15 +241,16 @@ function replyHtml(text: string): string {
   claim(doc.content);
   for (const img of Array.from(doc.content.querySelectorAll("img"))) img.replaceWith(img.alt);
   for (const el of Array.from(doc.content.querySelectorAll(".math-inline"))) el.replaceWith(`$${el.textContent}$`);
-  for (const el of Array.from(doc.content.querySelectorAll(".math-block"))) {
+  const source = (el: Element, text: string) => {
     const pre = document.createElement("pre");
-    pre.textContent = `$$\n${el.textContent}\n$$`;
+    pre.textContent = text;
     el.replaceWith(pre);
-  }
+  };
+  for (const el of Array.from(doc.content.querySelectorAll(".math-block"))) source(el, `$$\n${el.textContent}\n$$`);
   for (const el of Array.from(doc.content.querySelectorAll<HTMLElement>("[data-mermaid]"))) {
-    const pre = document.createElement("pre");
-    try { pre.textContent = decodeURIComponent(el.dataset.mermaid ?? ""); } catch { /* not ours */ }
-    el.replaceWith(pre);
+    let text = "";
+    try { text = decodeURIComponent(el.dataset.mermaid ?? ""); } catch { /* not ours */ }
+    source(el, text);
   }
   return doc.innerHTML;
 }
