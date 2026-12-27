@@ -51,8 +51,9 @@ Skip events you do not know.
 
 The tab shows on the task the panel is drawn beside, and on every task it
 lists (with a link back to the first), because those are the tasks someone is
-on when a question comes. A count on the tab says how many items wait for an
-answer. Nothing opens or takes focus by itself.
+on when a question comes. A panel whose own task is archived shows nowhere. A
+count on the tab says how many items wait for an answer. Nothing opens or
+takes focus by itself.
 
 - A click within `SETTLE_MS` of the list moving is dropped: it was aimed at
   what stood there before. Everything above the last button counts, a note
@@ -64,15 +65,22 @@ The conversation view (`PanelChat.tsx`) is the one a phone has
 ([remote.md](remote.md)): turns read from the agent's own transcript
 (`task_chat`), the question on its screen (`attention_question` /
 `attention_answer`), and a box to write in. It reads every 1.5 s, and only
-while it is on screen (not in windowless mode). A message goes in the way `termic send` does, so it
-queues behind a turn that runs. While the agent asks something the box refuses
+while it is on screen (not in windowless mode). Which conversation is open and
+what is written but not sent live in the store, because looking at the files
+unmounts the tab. A message goes in the way `termic send` does, so it queues
+behind a turn that runs. While the agent asks something the box refuses
 to send, because words typed at a menu would pick something from it. An agent
 whose transcript Termic cannot read has no turns here, only its question and
 the box. A list to tick has no buttons
-here, only the terminal can send one. A diagram in a reply stays its source,
-and only markdown's own classes are kept: with the app's, a reply could draw
-over the question below it. Pictures are left out: loading one would tell its server
-whatever an agent was talked into putting in the address.
+here, only the terminal can send one. An answered question keeps its buttons
+off until the agent's screen moves on, for at most `ANSWERED_MS`: a second
+click would type into whatever comes next.
+
+An agent's reply is hostile input. It is sanitized as the markdown preview
+does it, and its box is `contain: layout paint`, so that the app's own classes
+(`fixed inset-0`) in it cannot draw over the question below. Pictures are left
+out: loading one would tell its server whatever an agent was talked into
+putting in the address. Diagrams and formulas stay their source.
 
 ## Who may do what
 

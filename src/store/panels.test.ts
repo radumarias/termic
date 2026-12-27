@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 const ipc = vi.hoisted(() => ({ panelsAll: vi.fn() }));
 vi.mock("@/lib/ipc", () => ipc);
 
-import { initPanels, panelAsks, panelOwner, settled, usePanels, SETTLE_MS } from "./panels";
+import { initPanels, panelAsks, panelOwners, settled, usePanels, SETTLE_MS } from "./panels";
 import type { PanelView } from "@/lib/ipc";
 
 const view = (over: Partial<PanelView> = {}, version = "n1"): PanelView => ({
@@ -22,21 +22,21 @@ const changed = (owner: string, v: PanelView | null) => handlers.get("panels://c
 beforeEach(() => {
   vi.useRealTimers();
   handlers.clear();
-  usePanels.setState({ byOwner: {}, movedAt: {} });
+  usePanels.setState({ byOwner: {}, movedAt: {}, chats: {}, drafts: {} });
   ipc.panelsAll.mockReset().mockResolvedValue({});
 });
 
 describe("whose panel a task shows", () => {
-  it("is its own, else the first that lists it, else none", () => {
+  it("is its own, then those that list it, one with a program first", () => {
     const all = { lead: view(), coder: view() };
-    expect(panelOwner({ lead: view() }, "lead")).toBe("lead");
-    expect(panelOwner({ lead: view() }, "coder")).toBe("lead");
-    expect(panelOwner(all, "coder"), "its own wins").toBe("coder");
-    expect(panelOwner({ lead: view() }, "unrelated")).toBeNull();
-    expect(panelOwner({}, "lead")).toBeNull();
-    expect(panelOwner({ lead: view() }, undefined)).toBeNull();
-    expect(panelOwner({ old: view({ connected: false }), lead: view() }, "coder"), "one with a program first").toBe("lead");
-    expect(panelOwner({ old: view({ connected: false }) }, "coder")).toBe("old");
+    expect(panelOwners({ lead: view() }, "lead")).toEqual(["lead"]);
+    expect(panelOwners({ lead: view() }, "coder")).toEqual(["lead"]);
+    expect(panelOwners(all, "coder"), "its own wins").toEqual(["coder", "lead"]);
+    expect(panelOwners({ lead: view(), coder: view({ connected: false }) }, "coder")).toEqual(["coder", "lead"]);
+    expect(panelOwners({ lead: view() }, "unrelated")).toEqual([]);
+    expect(panelOwners({}, "lead")).toEqual([]);
+    expect(panelOwners({ lead: view() }, undefined)).toEqual([]);
+    expect(panelOwners({ old: view({ connected: false }), lead: view() }, "coder")).toEqual(["lead", "old"]);
   });
 });
 
@@ -71,6 +71,21 @@ describe("following the panels", () => {
     // One the first load still names stays gone.
     await Promise.resolve();
     expect(usePanels.getState().byOwner).toEqual({});
+  });
+});
+
+describe("the conversation that is open", () => {
+  it("closes for good once the program no longer lists it, or locks it", () => {
+    initPanels();
+    const lists = (task: object[]) => { const v = view(); v.panel.sections[0].items[0].tasks = task as never; return v; };
+    for (const without of [lists([]), lists([{ task: "coder", label: "Coder", locked: true }]), null]) {
+      changed("lead", view());
+      usePanels.setState({ chats: { lead: "coder", other: "x" } });
+      changed("lead", view({}, "n2"));
+      expect(usePanels.getState().chats).toEqual({ lead: "coder", other: "x" });
+      changed("lead", without);
+      expect(usePanels.getState().chats, "and does not open by itself later").toEqual({ other: "x" });
+    }
   });
 });
 

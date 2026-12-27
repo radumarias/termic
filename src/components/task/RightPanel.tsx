@@ -40,7 +40,7 @@ import { FileSearch } from "./FileSearch";
 import { ScratchpadPanel } from "./ScratchpadPanel";
 import { GitPanel } from "./GitPanel";
 import { PanelTab } from "./PanelTab";
-import { panelAsks, panelOwner, usePanels } from "@/store/panels";
+import { panelAsks, usePanelOwner, usePanels } from "@/store/panels";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { useScriptRuns, useRunState } from "@/store/scriptRuns";
 import { kbd } from "@/lib/platform";
@@ -76,9 +76,9 @@ export function RightPanel() {
   const [picked, setView] = useState<"files" | "changes" | "scratchpad" | "panel">("files");
   // A panel some program draws for this task, or that lists it. Without one
   // the pick waits: it is back with the next task that has one.
-  const panel = usePanels(s => panelOwner(s.byOwner, task?.id));
-  const panelTitle = usePanels(s => panel ? s.byOwner[panel].panel.title : "");
-  const asks = usePanels(s => panel ? panelAsks(s.byOwner[panel]) : 0);
+  const panel = usePanelOwner(task?.id);
+  const panelTitle = usePanels(s => panel ? s.byOwner[panel]?.panel.title ?? "" : "");
+  const asks = usePanels(s => panel && s.byOwner[panel] ? panelAsks(s.byOwner[panel]) : 0);
   const view = picked === "panel" && !panel ? "files" : picked;
   // The "review the changes" tip (docs/guide.md), on the Git tab: this task
   // has changed files, no agent in it is still working, and the user is not

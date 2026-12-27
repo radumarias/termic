@@ -1,10 +1,10 @@
 // The tab a program fills through `termic panel` (docs/panels.md): its lists,
 // the buttons that answer it, and the way into each task's conversation.
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, CornerLeftUp, Lock } from "lucide-react";
 import { panelPress, type Panel, type PanelItem, type PanelTask } from "@/lib/ipc";
-import { moved, settled, usePanels } from "@/store/panels";
+import { moved, openChat, readable, settled, usePanels } from "@/store/panels";
 import { useApp } from "@/store/app";
 import { usePrefs } from "@/store/prefs";
 import { useTaskLabel } from "@/lib/taskLabel";
@@ -24,20 +24,22 @@ export function PanelTab({ owner, taskId }: {
   const { t } = useTranslation("task");
   const view = usePanels(s => s.byOwner[owner]);
   const ownerName = useTaskLabel(useApp(s => s.tasks.find(x => x.id === owner)));
-  const [chat, setChat] = useState<string | null>(null);
+  const chat = usePanels(s => s.chats[owner]);
   // The panel a click came too late for; the next one clears it.
   const [missed, setMissed] = useState<Panel | null>(null);
+  const stale = !!missed && missed === view?.panel;
+  // The notice pushes the buttons down when it comes and up when it goes, and
+  // closing a conversation puts them under the pointer.
+  useLayoutEffect(() => moved(owner), [owner, stale, chat]);
   if (!view) return null;
   const { panel, connected, pending } = view;
 
   // Only while the program lists it: it may close a conversation, too.
-  const open = panel.sections.flatMap(s => s.items).flatMap(i => i.tasks ?? []).find(x => x.task === chat && !x.locked);
-  // Not kept: it would open by itself when the program lists it again.
-  if (chat && !open) setChat(null);
-  if (chat && open) {
+  const open = chat && readable(view, chat);
+  if (open) {
     return (
       <Suspense fallback={null}>
-        <PanelChat key={chat} taskId={chat} label={open.label} onBack={() => setChat(null)} />
+        <PanelChat key={chat} taskId={chat} label={open.label} onBack={() => openChat(owner, null)} />
       </Suspense>
     );
   }
@@ -45,10 +47,8 @@ export function PanelTab({ owner, taskId }: {
   const press = (item: PanelItem, button: string) => {
     if (!settled(owner)) return;
     setMissed(null);
-    panelPress(owner, item.id, item.version ?? "", button).catch(() => {
-      moved(owner);
-      setMissed(usePanels.getState().byOwner[owner]?.panel ?? null);
-    });
+    panelPress(owner, item.id, item.version ?? "", button)
+      .catch(() => setMissed(usePanels.getState().byOwner[owner]?.panel ?? null));
   };
   const sections = panel.sections.filter(s => s.items.length > 0);
   return (
@@ -63,14 +63,14 @@ export function PanelTab({ owner, taskId }: {
       )}
       {!connected && <Notice id="panel-offline">{t("panel.offline", { title: panel.title })}</Notice>}
       {panel.note && <Notice id="panel-note">{panel.note}</Notice>}
-      {missed === panel && <Notice id="panel-stale">{t("panel.stale")}</Notice>}
+      {stale && <Notice id="panel-stale">{t("panel.stale")}</Notice>}
       {sections.length === 0 && <div className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.empty")}</div>}
       {sections.map((s, n) => (
         <section key={n} data-testid="panel-section" data-title={s.title} className="mb-4">
           <h3 className="mb-1.5 text-[12px] font-medium text-[var(--color-fg-dim)]">{s.title}</h3>
           {s.items.map(i => (
             <Item key={i.id} item={i} sent={pending.includes(i.id)} connected={connected}
-              onPress={b => press(i, b)} onOpen={setChat} />
+              onPress={b => press(i, b)} onOpen={task => openChat(owner, task)} />
           ))}
         </section>
       ))}

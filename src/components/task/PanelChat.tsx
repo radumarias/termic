@@ -12,11 +12,16 @@ import { claim, renderSanitized } from "@/lib/markdown/engine";
 import { sendPromptHandler } from "@/lib/cliRpc";
 import { sameJson } from "@/lib/structuralShare";
 import { useApp } from "@/store/app";
+import { setDraft, usePanels } from "@/store/panels";
 import { useUI } from "@/store/ui";
 import { Button } from "@/components/ui/Button";
 
 /** How often the conversation is read again while it is on screen. */
 export const CHAT_REFRESH_MS = 1500;
+
+/** How long an answered question may stay on the agent's screen before it can
+ *  be answered again: until then a second click would type into what is next. */
+export const ANSWERED_MS = 5000;
 
 /** Close enough to the end to follow new turns. */
 const NEAR_END_PX = 40;
@@ -39,7 +44,8 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const [problem, setProblem] = useState("");
   const [question, setQuestion] = useState<AgentQuestion | null>(null);
   const [note, setNote] = useState("");
-  const [draft, setDraft] = useState("");
+  const [answered, setAnswered] = useState<{ id: string; at: number } | null>(null);
+  const draft = usePanels(s => s.drafts[taskId] ?? "");
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -48,6 +54,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const look = useCallback(async () => {
     const q = await attentionQuestion(taskId).catch(() => null);
     setQuestion(old => sameJson(old, q) ? old : q);
+    setAnswered(a => a && a.id === q?.id && Date.now() - a.at < ANSWERED_MS ? a : null);
     return q;
   }, [taskId]);
 
@@ -86,6 +93,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const answer = (q: AgentQuestion, o: AgentQuestionOption) => act(async () => {
     try {
       await attentionAnswer(taskId, q.id, o.keys);
+      setAnswered({ id: q.id, at: Date.now() });
     } catch (e) {
       setNote(e === "stale" ? t("panel.questionChanged") : String(e));
     }
@@ -99,7 +107,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     if (await look()) return setNote(t("panel.asksFirst", { agent: label }));
     try {
       const { mode } = await sendPromptHandler({ taskId, prompt, promptId: crypto.randomUUID() });
-      setDraft(d => d === draft ? "" : d);
+      if (usePanels.getState().drafts[taskId] === draft) setDraft(taskId, "");
       following.current = true;
       if (mode === "queued") setNote(t("panel.queued", { agent: label }));
     } catch (e) {
@@ -110,6 +118,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   });
 
   const options = answers(question);
+  const sent = !!answered && answered.id === question?.id;
   return (
     <div data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--color-border-soft)] px-2">
@@ -128,9 +137,9 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END_PX;
         }}>
         {turns && keyed(turns).map(([key, x]) => <Turn key={key} turn={x} />)}
-        {!turns?.length && (problem || turns) && (
-          <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{problem || t("panel.noChat")}</div>
-        )}
+        {problem
+          ? <div data-testid="panel-chat-problem" role="status" className="py-3 text-center text-[var(--color-fg-dim)]">{problem}</div>
+          : turns?.length === 0 && <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.noChat")}</div>}
       </div>
       <div className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
         {question && (
@@ -139,18 +148,19 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
             {question.body && <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[var(--color-bg-1)] p-1.5 font-mono text-[11.5px]">{question.body}</pre>}
             <div className="mt-2 flex flex-col gap-1">
               {options.map(({ label: text, option }) => (
-                <button key={option.keys} type="button" data-testid="panel-chat-option" disabled={busy} onClick={() => void answer(question, option)}
+                <button key={option.keys} type="button" data-testid="panel-chat-option" disabled={busy || sent} onClick={() => void answer(question, option)}
                   className="rounded-md border border-[var(--color-border-soft)] px-2 py-1 text-left hover:bg-[var(--color-hover)] disabled:opacity-50">
                   {text}
                 </button>
               ))}
+              {sent && <span className="text-[12px] text-[var(--color-fg-dim)]">{t("panel.sent")}</span>}
               {options.length === 0 && <span className="text-[var(--color-fg-dim)]">{t("panel.answerThere")}</span>}
             </div>
           </div>
         )}
         {note && <div data-testid="panel-chat-note" role="status" className="mb-1.5 px-1 text-[12.5px] text-[var(--color-fg-dim)]">{note}</div>}
         <div className="flex items-end gap-1.5">
-          <textarea data-testid="panel-chat-input" rows={2} value={draft} onChange={e => setDraft(e.target.value)}
+          <textarea data-testid="panel-chat-input" rows={2} value={draft} onChange={e => setDraft(taskId, e.target.value)}
             placeholder={t("panel.write", { agent: label })} aria-label={t("panel.write", { agent: label })}
             onKeyDown={e => {
               // Not the Enter that picks a word from an input method.
@@ -193,6 +203,8 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
 
 function Reply({ text }: { text: string }) {
   const html = useMemo(() => replyHtml(text), [text]);
+  // Contained: an agent can write any of the app's classes, and with those of
+  // a dialog it could draw over the question it asks below.
   return (
     <div data-testid="panel-turn" data-role="assistant" className="markdown-body mb-3 [contain:layout_paint]"
       style={{ "--md-size": "13px", "--md-leading": 1.5, padding: 0 } as React.CSSProperties}
@@ -208,23 +220,22 @@ function Reply({ text }: { text: string }) {
   );
 }
 
-/** The classes markdown itself uses. Any other that an agent writes could be
- *  one of the app's own, such as those that lay a box over the whole window. */
-const MARKDOWN_CLASS = /^(language|markdown-alert|task-list|contains-task-list|footnote|math|md|front-matter|fm)/;
-
 /** An agent's reply, sanitized as the markdown preview does it. Without its
  *  pictures: fetching one tells its server what the address says, and an
  *  agent that read something hostile could be made to write that address.
- *  A diagram stays its source: only the preview draws those. And with nothing
- *  that could cover the question the agent asks below it. */
+ *  Diagrams and formulas stay their source: only the preview draws those, and
+ *  a formula is as often two shell variables. */
 function replyHtml(text: string): string {
   // Inert, so nothing loads before the pictures are out.
   const doc = document.createElement("template");
   doc.innerHTML = renderSanitized(text);
   claim(doc.content);
   for (const img of Array.from(doc.content.querySelectorAll("img"))) img.replaceWith(img.alt);
-  for (const el of Array.from(doc.content.querySelectorAll("[class]"))) {
-    el.setAttribute("class", Array.from(el.classList).filter(c => MARKDOWN_CLASS.test(c)).join(" "));
+  for (const el of Array.from(doc.content.querySelectorAll(".math-inline"))) el.replaceWith(`$${el.textContent}$`);
+  for (const el of Array.from(doc.content.querySelectorAll(".math-block"))) {
+    const pre = document.createElement("pre");
+    pre.textContent = `$$\n${el.textContent}\n$$`;
+    el.replaceWith(pre);
   }
   for (const el of Array.from(doc.content.querySelectorAll<HTMLElement>("[data-mermaid]"))) {
     const pre = document.createElement("pre");

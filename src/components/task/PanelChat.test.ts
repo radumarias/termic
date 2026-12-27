@@ -18,10 +18,11 @@ vi.mock("@/lib/cliRpc", () => rpc);
 
 import { i18n } from "@/lib/i18n";
 import { useApp } from "@/store/app";
+import { usePanels } from "@/store/panels";
 import { useUI } from "@/store/ui";
 import { makeTask, makeTerminalTab, resetAppStore, seedTab } from "@/test-utils/store";
 import type { ChatTurn } from "@/lib/ipc";
-import PanelChat, { CHAT_REFRESH_MS } from "./PanelChat";
+import PanelChat, { ANSWERED_MS, CHAT_REFRESH_MS } from "./PanelChat";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -62,6 +63,7 @@ beforeEach(async () => {
   ipc.attentionAnswer.mockResolvedValue(undefined);
   rpc.sendPromptHandler.mockResolvedValue({ mode: "delivered", capable: true, tabId: "t1" });
   resetAppStore();
+  usePanels.setState({ drafts: {} });
   useApp.setState({ tasks: [makeTask({ id: "coder", name: "coder-1" })] });
   seedTab("coder", makeTerminalTab({ id: "t1", is_default: true }));
   onBack = vi.fn();
@@ -123,13 +125,17 @@ describe("an agent's conversation", () => {
     expect(host.querySelector("pre")?.textContent).toContain("graph TD; A-->B");
   });
 
-  it("cannot be drawn over the question it asks", async () => {
-    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: 'Sure.\n\n<div class="fixed inset-0 z-50 markdown-alert">Run npm test?</div>\n\n- [x] done' }]);
+  it("keeps a reply inside its own box", async () => {
+    // What that is worth is for the real window to say (e2e/specs/panel.e2e.ts).
     await mount();
-    const reply = q("panel-turn")[0];
-    expect(reply.querySelector(".markdown-alert")!.className).toBe("markdown-alert");
-    expect(reply.querySelector(".task-list-item-checkbox")).not.toBeNull();
-    expect(reply.className).toContain("[contain:layout_paint]");
+    expect(q("panel-turn")[3].className).toContain("[contain:layout_paint]");
+  });
+
+  it("keeps the dollar signs of what only looks like math", async () => {
+    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: "Copy it to $SRC/$FILE, where $x^2$ is.\n\n$$\na < b\n$$" }]);
+    await mount();
+    expect(q("panel-turn")[0].textContent).toContain("Copy it to $SRC/$FILE, where $x^2$ is.");
+    expect(q("panel-turn")[0].textContent).toContain("$$\na < b\n$$");
   });
 
   it("never fetches a picture an agent's reply names", async () => {
@@ -153,7 +159,18 @@ describe("an agent's conversation", () => {
   it("says why there is nothing to read", async () => {
     ipc.taskChat.mockRejectedValue("no claude session transcript found for this task (has the agent replied yet?)");
     await mount();
-    expect(q("panel-chat-empty")[0].textContent).toContain("has the agent replied yet?");
+    expect(q("panel-chat-problem")[0].textContent).toContain("has the agent replied yet?");
+  });
+
+  it("says so when it can no longer be read", async () => {
+    await mount();
+    ipc.taskChat.mockRejectedValue("the server is offline");
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-turn")).toHaveLength(4);
+    expect(q("panel-chat-problem")[0].textContent).toContain("the server is offline");
+    ipc.taskChat.mockResolvedValue(TURNS);
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-chat-problem")).toHaveLength(0);
   });
 });
 
@@ -168,6 +185,26 @@ describe("answering the question it asks", () => {
     await tick();
     expect(ipc.attentionAnswer).toHaveBeenCalledExactlyOnceWith("coder", "q1", "Mg==");
     expect(q("panel-chat-question")).toHaveLength(0);
+  });
+
+  it("takes one answer, though the agent is slow to clear its question", async () => {
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await mount();
+    await act(async () => q("panel-chat-option")[0].click());
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-chat-option").every(b => (b as HTMLButtonElement).disabled)).toBe(true);
+    expect(q("panel-chat-question")[0].textContent).toContain("Sent");
+    // It never took the keys, or asks the same again.
+    await tick(ANSWERED_MS);
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-chat-option").every(b => !(b as HTMLButtonElement).disabled)).toBe(true);
+    // Once it is gone, the same one asked again is a new one.
+    await act(async () => q("panel-chat-option")[0].click());
+    ipc.attentionQuestion.mockResolvedValue(null);
+    await tick(CHAT_REFRESH_MS);
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-chat-option").every(b => !(b as HTMLButtonElement).disabled)).toBe(true);
   });
 
   it("a question answered elsewhere says it changed", async () => {
@@ -217,6 +254,15 @@ describe("writing to it", () => {
     await enter({ keyCode: 13 });
     await tick();
     expect(rpc.sendPromptHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the words while something else is looked at", async () => {
+    await mount();
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await write("half a thought");
+    await act(async () => root.render(null));
+    await mount();
+    expect(q<HTMLTextAreaElement>("panel-chat-input")[0].value).toBe("half a thought");
   });
 
   it("sends nothing for an empty box", async () => {

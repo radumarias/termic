@@ -3,31 +3,54 @@
 // "panels://changed", which carries the whole panel.
 
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { listen } from "@tauri-apps/api/event";
 import { panelsAll, type PanelView } from "@/lib/ipc";
+import { useApp } from "@/store/app";
 
 interface PanelsState {
   byOwner: Record<string, PanelView>;
   /** When the buttons of a panel last changed or moved, by owner. */
   movedAt: Record<string, number>;
+  /** The conversation open in a panel, a task id by owner. Here with the
+   *  drafts, because looking at the files unmounts the tab. */
+  chats: Record<string, string>;
+  /** What is written to an agent and not sent yet, by task. */
+  drafts: Record<string, string>;
 }
 
-export const usePanels = create<PanelsState>(() => ({ byOwner: {}, movedAt: {} }));
+export const usePanels = create<PanelsState>(() => ({ byOwner: {}, movedAt: {}, chats: {}, drafts: {} }));
 
 /** A click this soon after the list moved was aimed at what was there before. */
 export const SETTLE_MS = 500;
 
 export const settled = (owner: string) => Date.now() - (usePanels.getState().movedAt[owner] ?? 0) >= SETTLE_MS;
 
-/** Whose panel a task shows: its own, else the first that lists it, one with a
- *  program behind it before one left to read. */
-export function panelOwner(byOwner: Record<string, PanelView>, taskId: string | undefined): string | null {
-  if (!taskId) return null;
-  if (byOwner[taskId]) return taskId;
-  const lists = (v: PanelView) => v.panel.sections.some(s => s.items.some(i => i.tasks?.some(t => t.task === taskId)));
-  const owners = Object.keys(byOwner).filter(o => lists(byOwner[o]));
-  return owners.find(o => byOwner[o].connected) ?? owners[0] ?? null;
+const tasksOf = (v: PanelView) => v.panel.sections.flatMap(s => s.items).flatMap(i => i.tasks ?? []);
+
+/** The entry whose conversation can be read, if the panel has one for `task`. */
+export const readable = (v: PanelView, task: string) => tasksOf(v).find(t => t.task === task && !t.locked);
+
+/** Whose panels are for this task, best first: its own, then those that list
+ *  it, one with a program behind it before one left to read. */
+export function panelOwners(byOwner: Record<string, PanelView>, taskId: string | undefined): string[] {
+  const rank = (o: string) => o === taskId ? 0 : byOwner[o].connected ? 1 : 2;
+  return Object.keys(byOwner)
+    .filter(o => o === taskId || tasksOf(byOwner[o]).some(t => t.task === taskId))
+    .sort((a, b) => rank(a) - rank(b));
 }
+
+/** Whose panel this task shows. An archived task's is for nobody. */
+export function usePanelOwner(taskId: string | undefined): string | null {
+  const owners = usePanels(useShallow(s => panelOwners(s.byOwner, taskId)));
+  return useApp(s => owners.find(o => s.tasks.some(t => t.id === o && !t.archived)) ?? null);
+}
+
+export const openChat = (owner: string, task: string | null) => usePanels.setState(({ chats: { [owner]: _, ...chats } }) =>
+  ({ chats: task ? { ...chats, [owner]: task } : chats }));
+
+export const setDraft = (task: string, text: string) => usePanels.setState(({ drafts: { [task]: _, ...drafts } }) =>
+  ({ drafts: text ? { ...drafts, [task]: text } : drafts }));
 
 /** How many of its items wait for an answer that can be given now. */
 export const panelAsks = (v: PanelView): number =>
@@ -48,6 +71,9 @@ export function initPanels(): () => void {
   const heard = new Set<string>();
   const un = listen<{ owner: string; view: PanelView | null }>("panels://changed", ({ payload: { owner, view } }) => {
     heard.add(owner);
+    // Closed for good, or it would open by itself when it is listed again.
+    const chat = usePanels.getState().chats[owner];
+    if (chat && !(view && readable(view, chat))) openChat(owner, null);
     usePanels.setState(s => {
       const { [owner]: before, ...byOwner } = s.byOwner;
       const { [owner]: at, ...movedAt } = s.movedAt;

@@ -17,7 +17,7 @@ vi.mock("./PanelChat", () => ({ default: ({ taskId, onBack }: { taskId: string; 
 
 import { i18n } from "@/lib/i18n";
 import { useApp } from "@/store/app";
-import { usePanels } from "@/store/panels";
+import { usePanelOwner, usePanels } from "@/store/panels";
 import { usePrefs } from "@/store/prefs";
 import { makeTask, resetAppStore } from "@/test-utils/store";
 import type { PanelView } from "@/lib/ipc";
@@ -41,8 +41,8 @@ const view = (over: Partial<PanelView> = {}): PanelView => ({
   ...over,
 });
 const show = async (v: PanelView, active = "lead", movedAt = 0) => {
-  await act(async () => usePanels.setState({ byOwner: { lead: v }, movedAt: { lead: movedAt } }));
   await act(async () => root.render(createElement(PanelTab, { owner: "lead", taskId: active })));
+  await act(async () => usePanels.setState({ byOwner: { lead: v }, movedAt: { lead: movedAt } }));
 };
 
 beforeEach(async () => {
@@ -50,6 +50,7 @@ beforeEach(async () => {
   ipc.panelPress.mockResolvedValue(undefined);
   await i18n.changeLanguage("en");
   resetAppStore();
+  usePanels.setState({ byOwner: {}, movedAt: {}, chats: {}, drafts: {} });
   useApp.setState({ tasks: [makeTask({ id: "lead", name: "Lead", branch: "lead-branch" }), makeTask({ id: "coder", name: "coder-1" }), makeTask({ id: "rev", name: "rev-1" })] });
   host = document.createElement("div");
   document.body.append(host);
@@ -115,6 +116,9 @@ describe("the panel tab", () => {
     expect(ipc.panelPress).not.toHaveBeenCalled();
     await show(view());
     expect(q("panel-stale"), "gone with the next list").toHaveLength(0);
+    // Which moved them up again.
+    await act(async () => q("panel-button")[0].click());
+    expect(ipc.panelPress).not.toHaveBeenCalled();
   });
 
   it("keeps the last list readable, with nothing to press, once the program is gone", async () => {
@@ -144,8 +148,16 @@ describe("the panel tab", () => {
     locked.panel.sections[0].items[0].tasks![0].locked = true;
     await show(locked);
     expect(q("chat")).toHaveLength(0);
+    expect(q("panel-section")).toHaveLength(2);
+  });
+
+  it("keeps the conversation open while another tab of the right panel is looked at", async () => {
     await show(view());
-    expect(q("chat"), "nothing opens by itself").toHaveLength(0);
+    await act(async () => q("panel-task")[0].click());
+    await vi.waitFor(() => expect(q("chat")).toHaveLength(1));
+    await act(async () => root.render(null));
+    await show(view());
+    await vi.waitFor(() => expect(q("chat")).toHaveLength(1));
   });
 
   it("from an agent's task, leads back to the one that owns the panel", async () => {
@@ -161,6 +173,15 @@ describe("the panel tab", () => {
     await act(async () => usePrefs.setState({ useBranchAsTaskName: false }));
     await act(async () => q("panel-owner")[0].click());
     expect(setActiveTask).toHaveBeenCalledWith("lead");
+  });
+
+  it("is not shown once the task that owns it is archived", async () => {
+    const Probe = () => usePanelOwner("coder") ?? "nobody";
+    usePanels.setState({ byOwner: { lead: view() } });
+    await act(async () => root.render(createElement(Probe)));
+    expect(host.textContent).toBe("lead");
+    await act(async () => useApp.setState(s => ({ tasks: s.tasks.map(x => x.id === "lead" ? { ...x, archived: true } : x) })));
+    expect(host.textContent).toBe("nobody");
   });
 
   it("an empty panel says there is nothing yet", async () => {

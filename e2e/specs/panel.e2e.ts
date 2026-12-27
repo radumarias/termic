@@ -85,7 +85,8 @@ class Program {
       "mkdir -p \"$(dirname \"$log\")\"",
       "say() { printf '{\"type\":\"%s\",\"message\":{\"role\":\"%s\",\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}\\n' \"$1\" \"$1\" \"$2\" >> \"$log\"; }",
       "say user 'Add the sign-in page'",
-      "say assistant 'I will start with **the form**.'",
+      // With an attempt to lie over everything, the question below it too.
+      "say assistant 'I will start with **the form**.<div class=\\\"fixed inset-0 z-50\\\"></div>'",
       "printf 'chat agent ready\\r\\n> '",
       "while IFS= read -r l; do",
       "  l=$(printf '%s' \"$l\" | tr -dc 'A-Za-z0-9 .?')",
@@ -176,7 +177,21 @@ class Program {
     await clickPresent('[data-testid="panel-task"]');
     await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('[data-testid="panel-turn"]').length === 2), { timeout: 15_000, timeoutMsg: "the conversation never showed" });
     expect(await textOf('[data-testid="panel-turn"][data-role="assistant"]')).toContain("I will start with the form.");
+    // Nothing in a reply reaches outside it.
+    expect(await browser.execute(() => {
+      const box = document.querySelector('[data-testid="panel-chat-input"]')!;
+      const r = box.getBoundingClientRect();
+      const reply = document.querySelector('[data-testid="panel-turn"][data-role="assistant"]')!;
+      const cover = reply.querySelector(".fixed")!.getBoundingClientRect(), own = reply.getBoundingClientRect();
+      return [document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === box, cover.height <= own.height, getComputedStyle(reply.querySelector(".fixed")!).position];
+    })).toEqual([true, true, "fixed"]);
     await setInputValue('[data-testid="panel-chat-input"]', "keep the old name");
+    // The words and the conversation are still there after a look at the files.
+    await clickPresent('[data-testid="right-tab"][data-tab="All files"]');
+    await waitGone('[data-testid="panel-chat"]');
+    await clickPresent(tab);
+    await waitVisible('[data-testid="panel-chat-input"]');
+    expect(await browser.execute(() => document.querySelector<HTMLTextAreaElement>('[data-testid="panel-chat-input"]')!.value)).toBe("keep the old name");
     await clickPresent('[data-testid="panel-chat-send"]');
     await browser.waitUntil(() => browser.execute(() => (document.querySelector('[data-testid="panel-chat"]')?.textContent ?? "").includes("You said: keep the old name")), { timeout: 20_000, timeoutMsg: "the agent never answered" });
     await snap("panel-chat.png");
