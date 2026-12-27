@@ -1666,7 +1666,8 @@ export const panelPress = (owner: string, item: string, version: string, button:
 
 /** One turn of a task's conversation, as the phone shows it (wire.rs `Turn`). */
 export interface ChatTurn {
-  role: "user" | "assistant" | "tool"; text: string; tool?: string; detail?: string;
+  /** "queued": typed by the person, and not read by the agent yet. */
+  role: "user" | "queued" | "assistant" | "tool"; text: string; tool?: string; detail?: string;
   /** When, if the agent's transcript says. */
   ts?: string;
   /** A tool call that has not returned. */

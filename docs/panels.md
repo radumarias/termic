@@ -57,8 +57,9 @@ takes focus by itself.
 
 - A click within `SETTLE_MS` of a button moving, or of what it answers
   changing, is dropped: it was aimed at what stood there before. The places
-  are measured after each draw (`src/hooks/useSettled.ts`), because anything
-  above a button moves it. The options in the conversation view obey it too.
+  are measured (`src/hooks/useSettled.ts`), because anything above a button
+  moves it. The person's own scrolling is no move. The options in the
+  conversation view obey it too.
 - A press names the version the window showed. Rust refuses it as stale when
   the panel has moved on since, and the panel says so.
 

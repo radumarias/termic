@@ -404,6 +404,7 @@ export default {
     back: "Back to the list",
     terminal: "Open terminal",
     running: "Running",
+    unread: "Not read yet",
     noChat: "No conversation yet",
     write: "Write to {{agent}}",
     send: "Send",

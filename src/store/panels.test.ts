@@ -73,6 +73,16 @@ describe("following the panels", () => {
   });
 });
 
+describe("two panels that list the same task", () => {
+  it("stay in their order when one of them changes", () => {
+    initPanels();
+    changed("a", view());
+    changed("b", view());
+    changed("a", view({}, "n2"));
+    expect(panelOwners(usePanels.getState().byOwner, "coder"), "or the tab would jump to the other").toEqual(["a", "b"]);
+  });
+});
+
 describe("the conversation that is open", () => {
   it("closes for good once the program no longer lists it, or locks it", () => {
     initPanels();

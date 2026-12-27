@@ -41,14 +41,20 @@ export function usePanelOwner(taskId: string | undefined): string | null {
   return useApp(s => owners.find(o => s.tasks.some(t => t.id === o && !t.archived)) ?? null);
 }
 
-export const openChat = (owner: string, task: string | null) => usePanels.setState(({ chats: { [owner]: _, ...chats } }) =>
-  ({ chats: task ? { ...chats, [owner]: task } : chats }));
+/** `all` with `value` under `key`, in the place it had, or without it when
+ *  there is none. */
+function put<T>(all: Record<string, T>, key: string, value: T | null): Record<string, T> {
+  if (value) return { ...all, [key]: value };
+  const { [key]: _, ...rest } = all;
+  return rest;
+}
 
-export const setAnswered = (task: string, last: { id: string; at: number } | null) => usePanels.setState(({ answered: { [task]: _, ...answered } }) =>
-  ({ answered: last ? { ...answered, [task]: last } : answered }));
+export const openChat = (owner: string, task: string | null) => usePanels.setState(s => ({ chats: put(s.chats, owner, task) }));
 
-export const setDraft = (task: string, text: string) => usePanels.setState(({ drafts: { [task]: _, ...drafts } }) =>
-  ({ drafts: text ? { ...drafts, [task]: text } : drafts }));
+export const setAnswered = (task: string, last: { id: string; at: number } | null) =>
+  usePanels.setState(s => ({ answered: put(s.answered, task, last) }));
+
+export const setDraft = (task: string, text: string) => usePanels.setState(s => ({ drafts: put(s.drafts, task, text) }));
 
 /** How many of its items wait for an answer that can be given now. */
 export const panelAsks = (v: PanelView): number =>
@@ -62,7 +68,7 @@ export function initPanels(): () => void {
     // Closed for good, or it would open by itself when it is listed again.
     const chat = usePanels.getState().chats[owner];
     if (chat && !(view && readable(view, chat))) openChat(owner, null);
-    usePanels.setState(({ byOwner: { [owner]: _, ...byOwner } }) => ({ byOwner: view ? { ...byOwner, [owner]: view } : byOwner }));
+    usePanels.setState(s => ({ byOwner: put(s.byOwner, owner, view) }));
   });
   // Only now, or a change in between would be in neither.
   void un.then(panelsAll).then(all => usePanels.setState(s => ({

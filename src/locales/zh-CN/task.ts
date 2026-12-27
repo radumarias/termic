@@ -396,6 +396,7 @@ export default {
     back: "返回列表",
     terminal: "打开终端",
     running: "运行中",
+    unread: "尚未读取",
     noChat: "还没有对话",
     write: "给 {{agent}} 写消息",
     send: "发送",

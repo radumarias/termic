@@ -92,6 +92,15 @@ describe("an agent's conversation", () => {
     expect(running.textContent).toContain("Running");
   });
 
+  it("shows what the person typed and the agent has not read yet as theirs", async () => {
+    ipc.taskChat.mockResolvedValue([...TURNS, { role: "queued", text: "use the **old** API" }]);
+    await mount();
+    const last = q("panel-turn")[4];
+    expect(last.dataset.role).toBe("queued");
+    expect(last.textContent).toContain("use the **old** API");
+    expect(last.textContent).toContain("Not read yet");
+  });
+
   it("follows the agent while on screen, and stops when it leaves", async () => {
     await mount();
     ipc.taskChat.mockResolvedValue([...TURNS, { role: "assistant", text: "One more thing" }]);

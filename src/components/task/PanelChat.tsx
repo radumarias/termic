@@ -97,8 +97,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     try { await what(); } finally { setBusy(false); }
   };
 
-  const footer = useRef<HTMLDivElement>(null);
-  const settled = useSettled(footer, question?.id ?? "");
+  const { ref, settled } = useSettled(question?.id ?? "");
   const answer = (q: AgentQuestion, o: AgentQuestionOption) => settled() && void act(async () => {
     try {
       await attentionAnswer(taskId, q.id, o.keys);
@@ -127,7 +126,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
 
   const options = answers(question);
   return (
-    <div data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
+    <div ref={ref} data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--color-border-soft)] px-2">
         <Button size="icon" variant="ghost" data-testid="panel-chat-back" title={t("panel.back")} aria-label={t("panel.back")} onClick={onBack}>
           <ArrowLeft className="h-4 w-4" />
@@ -148,7 +147,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           ? <div data-testid="panel-chat-problem" role="status" className="py-3 text-center text-[var(--color-fg-dim)]">{problem}</div>
           : turns?.length === 0 && <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.noChat")}</div>}
       </div>
-      <div ref={footer} className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
+      <div className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
         {question && (
           <div data-testid="panel-chat-question" className="mb-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-2.5">
             <div>{question.title}</div>
@@ -198,10 +197,11 @@ const Turn = memo(function Turn({ turn }: { turn: ChatTurn }) {
       </details>
     );
   }
-  if (turn.role === "user") {
+  if (turn.role === "user" || turn.role === "queued") {
     return (
-      <div data-testid="panel-turn" data-role="user" className="mb-3 ml-6 whitespace-pre-wrap break-words rounded-lg bg-[var(--color-bg-2)] px-2.5 py-1.5">
+      <div data-testid="panel-turn" data-role={turn.role} className="mb-3 ml-6 whitespace-pre-wrap break-words rounded-lg bg-[var(--color-bg-2)] px-2.5 py-1.5">
         {turn.text}
+        {turn.role === "queued" && <div className="mt-0.5 text-[12px] text-[var(--color-fg-faint)]">{t("panel.unread")}</div>}
       </div>
     );
   }
