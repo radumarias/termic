@@ -2145,6 +2145,14 @@ one repo rather than three places:
   proportion to length, which crushed the shorter ref to a single character.
 - **History** — the commit graph (issue #199), full height.
 
+**A program's own tab** (`termic panel`, [panels.md](panels.md)) stands between
+Git and the scratchpad icon, on the task it is drawn beside and on every task it
+lists. With it there the text tabs take room by the length of their labels
+(`RTab`'s `fit`) instead of equal parts, or a name as long as "Coordinator" is
+cut off at the panel's normal width. A tab that goes away (another task, the
+program took it back) falls back to All files, and is picked again when it is
+back.
+
 ### Two readings of one changed file
 
 A row in Commit or Compare opens the file's DIFF on a plain click, and the

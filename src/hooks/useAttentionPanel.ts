@@ -11,6 +11,15 @@ import { WINDOW_LABEL } from "@/lib/profileScope";
 import { sameList, waitingTasks, type WaitingTask } from "@/lib/attentionPanel";
 import { askingTaskIds, useCagedAsks } from "@/lib/cagedAsk";
 
+/** An answer went straight to the agent's PTY, so nothing typed in its terminal
+ *  cleared the wait. Clear it as typing would. */
+export function clearWait(taskId: string) {
+  const s = useApp.getState();
+  for (const t of s.tabs[taskId] ?? []) {
+    if (t.type === "terminal" && t.unread?.reason === "attention") s.clearAttention(taskId, t.id);
+  }
+}
+
 export function useAttentionPanel() {
   const on = usePrefs(s => s.attentionPanel);
   const last = useRef<WaitingTask[]>([]);
@@ -51,14 +60,7 @@ export function useAttentionPanel() {
     const open = listen<{ taskId: string }>("attention://open", e => {
       useApp.getState().setActiveTask(e.payload.taskId);
     });
-    // Answered from the panel: the keys went straight to the agent's PTY, so
-    // nothing typed here cleared the wait. Clear it as typing would.
-    const answered = listen<{ taskId: string }>("attention://answered", e => {
-      const s = useApp.getState();
-      for (const t of s.tabs[e.payload.taskId] ?? []) {
-        if (t.type === "terminal" && t.unread?.reason === "attention") s.clearAttention(e.payload.taskId, t.id);
-      }
-    });
+    const answered = listen<{ taskId: string }>("attention://answered", e => clearWait(e.payload.taskId));
     return () => {
       unsub();
       void hello.then(f => f());

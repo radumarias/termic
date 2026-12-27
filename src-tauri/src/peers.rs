@@ -166,6 +166,8 @@ fn drive_denied(cmd: &Command) -> Option<&'static str> {
     Some(match cmd {
         Command::Quit { .. } => "quit",
         Command::Attach { .. } => "attach",
+        // It draws in this computer's window.
+        Command::Panel { .. } => "panel",
         // It reads a path on this computer.
         Command::Show { .. } => "show",
         Command::ProjectAdd { .. } => "project add",
@@ -1769,6 +1771,9 @@ impl Node {
         }
         if matches!(req.cmd, Command::Attach { .. }) {
             return Reply::err(&req.id, ErrorCode::Unsupported, "attach does not reach across machines");
+        }
+        if matches!(req.cmd, Command::Panel { .. }) {
+            return Reply::err(&req.id, ErrorCode::Unsupported, "a panel does not reach across machines");
         }
         // A server (remote_client.rs, reached over ssh) when no paired
         // computer answers to the name. It needs no sharing: ssh goes out.
@@ -3732,6 +3737,11 @@ mod tests {
         let r = call(&a, "Win", Command::Quit { commit: true }, None);
         assert_eq!(r.error.as_ref().unwrap().code, ErrorCode::Auth, "{r:?}");
         assert_eq!(*b.host.quit_calls.lock().unwrap(), 0);
+
+        // Nor draw in its window, asked from either end.
+        let panel = || Command::Panel { task: Some("solo".into()), project: None, cwd: None };
+        assert_eq!(call(&a, "Win", panel(), None).error.unwrap().code, ErrorCode::Unsupported);
+        assert_eq!(drive_denied(&panel()), Some("panel"));
 
         // Nor reach the peer verbs there, or chain to a third machine.
         let r = call(&a, "Win", Command::PeerList, None);

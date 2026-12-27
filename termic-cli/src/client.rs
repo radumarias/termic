@@ -200,7 +200,7 @@ pub fn connect_or_launch(paths: &SocketPaths, no_launch: bool) -> Result<Conn, C
     }
 }
 
-fn lost(e: impl std::fmt::Display) -> CliError {
+pub(crate) fn lost(e: impl std::fmt::Display) -> CliError {
     CliError::new(exit_code::CONNECTION_LOST, format!("connection to Termic lost ({e})"))
 }
 

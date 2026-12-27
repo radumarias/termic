@@ -1,0 +1,201 @@
+// @vitest-environment happy-dom
+// An agent's conversation in the panel: what was said, the question it is
+// asking, and a box to write to it.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}), emitTo: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
+const ipc = vi.hoisted(() => ({
+  taskChat: vi.fn(), attentionQuestion: vi.fn(), attentionAnswer: vi.fn(), openPath: vi.fn(),
+  taskSetTabs: vi.fn(), detectClis: vi.fn(),
+}));
+vi.mock("@/lib/ipc", () => ipc);
+vi.mock("@/lib/tabFocus", () => ({ focusTerminalTab: vi.fn(), focusMainTab: vi.fn(), focusPaneTab: vi.fn() }));
+const rpc = vi.hoisted(() => ({ sendPromptHandler: vi.fn() }));
+vi.mock("@/lib/cliRpc", () => rpc);
+
+import { i18n } from "@/lib/i18n";
+import { useApp } from "@/store/app";
+import { makeTask, makeTerminalTab, resetAppStore, seedTab, getTerminalTab } from "@/test-utils/store";
+import type { ChatTurn } from "@/lib/ipc";
+import PanelChat, { CHAT_REFRESH_MS } from "./PanelChat";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root;
+let host: HTMLDivElement;
+let onBack: () => void;
+const q = <T extends HTMLElement = HTMLElement>(id: string) => Array.from(host.querySelectorAll<T>(`[data-testid="${id}"]`));
+const tick = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const TURNS: ChatTurn[] = [
+  { role: "user", text: "Add the page" },
+  { role: "tool", text: "npm test", tool: "Bash", detail: "3 passed" },
+  { role: "tool", text: "src/app.ts", tool: "Edit", pending: true },
+  { role: "assistant", text: "Done. See **the page** at [docs](https://example.com/docs)." },
+];
+const QUESTION = { id: "q1", kind: "menu", title: "Run this command?", body: "rm -r build", options: [
+  { label: "Yes", keys: "MQ==", selected: true }, { label: "No", keys: "Mg==", selected: false }, { label: "Type something.", keys: "Mw==", selected: false },
+] };
+
+const mount = async () => {
+  await act(async () => root.render(createElement(PanelChat, { taskId: "coder", label: "Coder", onBack })));
+  await tick();
+};
+const write = async (text: string) => {
+  const box = q<HTMLTextAreaElement>("panel-chat-input")[0];
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => q("panel-chat-send")[0].click());
+  await tick();
+};
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  vi.useFakeTimers();
+  await i18n.changeLanguage("en");
+  ipc.taskChat.mockResolvedValue(TURNS);
+  ipc.attentionQuestion.mockResolvedValue(null);
+  ipc.attentionAnswer.mockResolvedValue(undefined);
+  rpc.sendPromptHandler.mockResolvedValue({ mode: "delivered", capable: true, tabId: "t1" });
+  resetAppStore();
+  useApp.setState({ tasks: [makeTask({ id: "coder", name: "coder-1" })] });
+  seedTab("coder", makeTerminalTab({ id: "t1", is_default: true }));
+  onBack = vi.fn();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+});
+
+describe("an agent's conversation", () => {
+  it("shows who said what, with tool calls folded", async () => {
+    await mount();
+    expect(q("panel-turn").map(t => t.dataset.role)).toEqual(["user", "tool", "tool", "assistant"]);
+    expect(host.querySelector("strong")?.textContent).toBe("the page");
+    const [ran, running] = Array.from(host.querySelectorAll("details"));
+    expect(ran.open).toBe(false);
+    expect(ran.textContent).toContain("3 passed");
+    expect(running.textContent).toContain("Running");
+  });
+
+  it("follows the agent while on screen, and stops when it leaves", async () => {
+    await mount();
+    ipc.taskChat.mockResolvedValue([...TURNS, { role: "assistant", text: "One more thing" }]);
+    await tick(CHAT_REFRESH_MS);
+    expect(q("panel-turn")).toHaveLength(5);
+    await act(async () => root.render(null));
+    const asked = ipc.taskChat.mock.calls.length;
+    await tick(CHAT_REFRESH_MS * 5);
+    expect(ipc.taskChat).toHaveBeenCalledTimes(asked);
+  });
+
+  it("never fetches a picture an agent's reply names", async () => {
+    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: '![chart](https://example.com/x.png?d=secret) <img src="https://example.com/y.png">' }]);
+    await mount();
+    expect(host.querySelectorAll("img")).toHaveLength(0);
+    expect(host.textContent).toContain("chart");
+  });
+
+  it("opens a web link outside the window, and only a web link", async () => {
+    ipc.taskChat.mockResolvedValue([{ role: "assistant", text: "[a](https://example.com/docs) [b](src/app.ts)" }]);
+    await mount();
+    const click = (a: Element) => { const e = new MouseEvent("click", { bubbles: true, cancelable: true }); act(() => { a.dispatchEvent(e); }); return e.defaultPrevented; };
+    const [web, file] = Array.from(host.querySelectorAll('[data-testid="panel-turn"] a'));
+    expect(click(web)).toBe(true);
+    expect(ipc.openPath).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    expect(click(file), "the window itself never navigates").toBe(true);
+    expect(ipc.openPath).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why there is nothing to read", async () => {
+    ipc.taskChat.mockRejectedValue("no claude session transcript found for this task (has the agent replied yet?)");
+    await mount();
+    expect(q("panel-chat-empty")[0].textContent).toContain("has the agent replied yet?");
+  });
+});
+
+describe("answering the question it asks", () => {
+  it("shows the options, sends the one chosen and clears the wait", async () => {
+    useApp.getState().patchTab("coder", "t1", { unread: { reason: "attention" } } as never);
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await mount();
+    expect(q("panel-chat-question")[0].textContent).toContain("rm -r build");
+    expect(q("panel-chat-option").map(b => b.textContent), "the free-text option is not a button").toEqual(["Yes", "No"]);
+    ipc.attentionQuestion.mockResolvedValue(null);
+    await act(async () => q("panel-chat-option")[1].click());
+    await tick();
+    expect(ipc.attentionAnswer).toHaveBeenCalledExactlyOnceWith("coder", "q1", "Mg==");
+    expect(getTerminalTab("coder", "t1").unread ?? null).toBeNull();
+    expect(q("panel-chat-question")).toHaveLength(0);
+  });
+
+  it("a question answered elsewhere says it changed, and keeps the wait", async () => {
+    useApp.getState().patchTab("coder", "t1", { unread: { reason: "attention" } } as never);
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    ipc.attentionAnswer.mockRejectedValue("stale");
+    await mount();
+    await act(async () => q("panel-chat-option")[0].click());
+    await tick();
+    expect(q("panel-chat-note")[0].textContent).toContain("changed");
+    expect(getTerminalTab("coder", "t1").unread?.reason).toBe("attention");
+  });
+
+  it("does not type a message into a menu", async () => {
+    await mount();
+    // It started asking after the last look at its screen.
+    ipc.attentionQuestion.mockResolvedValue(QUESTION);
+    await write("carry on");
+    expect(rpc.sendPromptHandler).not.toHaveBeenCalled();
+    expect(q("panel-chat-question")).toHaveLength(1);
+    expect(q<HTMLTextAreaElement>("panel-chat-input")[0].value, "the words are kept").toBe("carry on");
+  });
+});
+
+describe("writing to it", () => {
+  it("sends, empties the box, and says when it will be read later", async () => {
+    await mount();
+    await write("  use the old name  ");
+    expect(rpc.sendPromptHandler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ taskId: "coder", prompt: "use the old name", promptId: expect.any(String) }));
+    expect(q<HTMLTextAreaElement>("panel-chat-input")[0].value).toBe("");
+    expect(q("panel-chat-note")).toHaveLength(0);
+    rpc.sendPromptHandler.mockResolvedValue({ mode: "queued", capable: true, tabId: "t1" });
+    await write("and one more");
+    expect(q("panel-chat-note")[0].textContent).toContain("finishes");
+  });
+
+  it("sends nothing for an empty box", async () => {
+    await mount();
+    await write("   ");
+    expect(rpc.sendPromptHandler).not.toHaveBeenCalled();
+  });
+
+  it("keeps the words when they could not be sent, and says why", async () => {
+    await mount();
+    rpc.sendPromptHandler.mockRejectedValue(new Error("cli_send:no_agent: no agent is running in this task. Rerun with --resume ..."));
+    await write("hello");
+    expect(q("panel-chat-note")[0].textContent).toContain("isn't running");
+    expect(q("panel-chat-note")[0].textContent).not.toContain("--resume");
+    expect(q<HTMLTextAreaElement>("panel-chat-input")[0].value).toBe("hello");
+    rpc.sendPromptHandler.mockRejectedValue(new Error("cli_send:ambiguous: more than one agent is running"));
+    await write("hello");
+    expect(q("panel-chat-note")[0].textContent).toContain("more than one agent is running");
+    expect(q("panel-chat-note")[0].textContent).not.toContain("cli_send");
+  });
+
+  it("goes back, and to the agent's terminal", async () => {
+    await mount();
+    await act(async () => q("panel-chat-back")[0].click());
+    expect(onBack).toHaveBeenCalled();
+    const setActiveTask = vi.fn();
+    useApp.setState({ setActiveTask } as never);
+    await act(async () => q("panel-chat-terminal")[0].click());
+    expect(setActiveTask).toHaveBeenCalledWith("coder");
+  });
+});

@@ -440,6 +440,21 @@ fn serve_conn_as(stream: LocalStream, host: Arc<dyn CliHost>, caller: &Caller) {
                 }
             }
         }
+        // So does a panel, for as long as its program draws in it.
+        if matches!(req.cmd, Command::Panel { .. }) {
+            match open_panel(&req, &*host) {
+                Err(reply) => {
+                    if proto::write_msg(&mut writer, &*reply).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Ok((owner, session, presses)) => {
+                    run_panel_session(&owner, session, presses, reader, writer);
+                    return;
+                }
+            }
+        }
         let reply = {
             let mut sink = SocketSink { writer: &mut writer };
             handle_request(&req, &*host, &mut sink)
@@ -610,6 +625,69 @@ fn run_attach_session(
     // Unblock the input thread's socket read so it can exit.
     let _ = writer.shutdown(std::net::Shutdown::Both);
     let _ = input_thread.join();
+}
+
+// ───────────────────────────── panel ─────────────────────────────────
+
+type PanelSession = (String, u64, std::sync::mpsc::Receiver<proto::PanelEvent>);
+
+/// Take the task's panel for this connection. A refusal is an ordinary error
+/// Reply, and the connection stays in the request/reply loop.
+fn open_panel(req: &Request, host: &dyn CliHost) -> Result<PanelSession, Box<Reply>> {
+    let Command::Panel { task, project, cwd } = &req.cmd else {
+        unreachable!("open_panel called with another command")
+    };
+    let refuse = |code, message: String| Box::new(Reply::err(&req.id, code, message));
+    if req.peer.is_some() {
+        return Err(refuse(ErrorCode::Unsupported, "a panel does not reach across machines".into()));
+    }
+    if let Some(refused) = auth_gate(req, host) {
+        return Err(Box::new(refused));
+    }
+    let (projects, tasks) = host.projects_tasks();
+    let owner = resolve_task_arg(&projects, &tasks, task.as_deref(), project.as_deref(), cwd.as_deref())
+        .map_err(|e| refuse(e.code, e.message))?
+        .id
+        .clone();
+    let (session, presses) =
+        crate::panels::PANELS.connect(&owner).map_err(|e| refuse(ErrorCode::Unsupported, e))?;
+    Ok((owner, session, presses))
+}
+
+/// The program's lists in, what the person presses out, until the program
+/// leaves. Lists are read on their own thread; its end lets go of the panel,
+/// which closes `presses` and so ends this one.
+fn run_panel_session(
+    owner: &str,
+    session: u64,
+    presses: std::sync::mpsc::Receiver<proto::PanelEvent>,
+    mut reader: BufReader<LocalStream>,
+    writer: LocalStream,
+) {
+    // Nothing may change for hours; EOF is the liveness signal.
+    let _ = writer.set_read_timeout(None);
+    let writer = Mutex::new(writer);
+    let send = |ev: &proto::PanelEvent| proto::write_msg(&mut *writer.lock().unwrap(), ev);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while let Ok(Some(line)) = proto::read_line(&mut reader) {
+                let shown = proto::parse_panel(&line)
+                    .and_then(|panel| crate::panels::PANELS.set(owner, session, panel));
+                if let Err(message) = shown {
+                    let _ = send(&proto::PanelEvent::Error { message });
+                }
+            }
+            crate::panels::PANELS.disconnect(owner, session);
+        });
+        let ready = proto::PanelEvent::Ready { owner_task: owner.into() };
+        for ev in std::iter::once(ready).chain(presses) {
+            if send(&ev).is_err() {
+                break;
+            }
+        }
+        // Unblock the reader when it was the write that failed.
+        let _ = writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
+    });
 }
 
 // ───────────────────────────── dispatch ──────────────────────────────
@@ -1045,6 +1123,11 @@ pub(crate) fn dispatch_authenticated(
             &req.id,
             ErrorCode::BadRequest,
             "attach needs a dedicated connection",
+        ),
+        Command::Panel { .. } => Reply::err(
+            &req.id,
+            ErrorCode::BadRequest,
+            "a panel needs a dedicated connection",
         ),
         Command::List { project, quiet } => {
             handle_list(&req.id, host, project.as_deref(), *quiet)
@@ -14919,6 +15002,112 @@ mod tests {
         }
     }
 
+    // ── panel ────────────────────────────────────────────────────────
+
+    /// `spawn_server_arc` with a task of the test's own: panels live in one
+    /// app-wide store, and these tests run side by side.
+    fn panel_server(task_id: &str) -> (PathBuf, tempfile::TempDir, Arc<StubHost>) {
+        let mut h = StubHost::default();
+        h.tasks.push(task(task_id, task_id, "p1", &format!("/tasks/web/{task_id}")));
+        spawn_server_arc(h)
+    }
+
+    fn panel_open(sock: &Path, task: &str) -> (LocalStream, BufReader<LocalStream>) {
+        let mut stream = proto::local::connect(sock).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        proto::write_msg(&mut stream, &req(Command::Panel { task: Some(task.into()), project: None, cwd: None }, Some("tok"))).unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        (stream, reader)
+    }
+
+    fn panel_line(reader: &mut BufReader<LocalStream>) -> proto::PanelLine {
+        proto::parse_panel_line(&proto::read_line(reader).unwrap().expect("line before EOF")).unwrap()
+    }
+
+    fn panel_soon(what: &str, mut ok: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    const PANEL_JSON: &str = r#"{"title":"Coordinator","sections":[{"title":"Needs you","items":[{"id":"a1","version":"n1","text":"Go ahead?","buttons":[{"id":"yes","label":"Approve"}]}]}]}"#;
+
+    #[test]
+    fn a_panel_session_shows_lists_and_hears_presses() {
+        use proto::{PanelEvent, PanelLine};
+        let (sock, _guard, _host) = panel_server("panel-both");
+        let (mut out, mut reader) = panel_open(&sock, "panel-both");
+        assert_eq!(panel_line(&mut reader), PanelLine::Event(PanelEvent::Ready { owner_task: "panel-both".into() }));
+        writeln!(out, "{PANEL_JSON}").unwrap();
+        let shown = || crate::panels::PANELS.all().remove("panel-both");
+        panel_soon("the list never showed", || shown().is_some());
+        assert_eq!(shown().unwrap().panel, proto::parse_panel(PANEL_JSON).unwrap());
+        // A list that cannot be shown is answered, and the last good one stays.
+        writeln!(out, r#"{{"title":"","sections":[]}}"#).unwrap();
+        let PanelLine::Event(PanelEvent::Error { message }) = panel_line(&mut reader) else { panic!("expected the reason") };
+        assert!(message.contains("title"), "{message}");
+        assert_eq!(shown().unwrap().panel.title, "Coordinator");
+        crate::panels::PANELS.press("panel-both", "a1", "n1", "yes").unwrap();
+        assert_eq!(
+            panel_line(&mut reader),
+            PanelLine::Event(PanelEvent::Press { item: "a1".into(), version: "n1".into(), button: "yes".into() })
+        );
+        // The program leaves: its list stays, not connected.
+        let _ = out.shutdown(std::net::Shutdown::Both);
+        panel_soon("the session never ended", || shown().is_some_and(|v| !v.connected));
+    }
+
+    #[test]
+    fn a_second_program_is_refused_and_can_go_on_with_its_connection() {
+        let (sock, _guard, _host) = panel_server("panel-two");
+        let (_first, mut r1) = panel_open(&sock, "panel-two");
+        panel_line(&mut r1);
+        let (mut second, mut r2) = panel_open(&sock, "panel-two");
+        let proto::PanelLine::Done(reply) = panel_line(&mut r2) else { panic!("expected a refusal") };
+        let e = reply.error.unwrap();
+        assert_eq!(e.code, ErrorCode::Unsupported);
+        assert!(e.message.contains("already"), "{}", e.message);
+        proto::write_msg(&mut second, &req(Command::Hello, None)).unwrap();
+        assert!(proto::read_msg::<_, Reply>(&mut r2).unwrap().unwrap().ok);
+    }
+
+    #[test]
+    fn a_panel_needs_the_token_a_real_task_and_this_machine() {
+        let (sock, _guard, _host) = panel_server("panel-gate");
+        let refused = |mut r: Request, token: Option<&str>| {
+            r.token = token.map(Into::into);
+            let mut stream = proto::local::connect(&sock).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            proto::write_msg(&mut stream, &r).unwrap();
+            proto::read_msg::<_, Reply>(&mut BufReader::new(stream)).unwrap().unwrap().error.expect("refused").code
+        };
+        let cmd = |t: &str| req(Command::Panel { task: Some(t.into()), project: None, cwd: None }, None);
+        assert_eq!(refused(cmd("panel-gate"), None), ErrorCode::Auth);
+        assert_eq!(refused(cmd("panel-gate"), Some("wrong")), ErrorCode::Auth);
+        assert_eq!(refused(cmd("nope"), Some("tok")), ErrorCode::NotFound);
+        assert_eq!(refused(Request { peer: Some("laptop".into()), ..cmd("panel-gate") }, Some("tok")), ErrorCode::Unsupported);
+        // A path with no connection to keep (a tool call) says so.
+        let reply = handle(&req(Command::Panel { task: Some("solo".into()), project: None, cwd: None }, Some("tok")), &StubHost::default());
+        assert_eq!(reply.error.unwrap().code, ErrorCode::BadRequest);
+    }
+
+    /// The chat the window shows is the one a phone does.
+    #[test]
+    fn a_tasks_chat_reads_the_same_here_and_on_a_phone() {
+        let home = tempfile::tempdir().unwrap();
+        let host = StubHost { home: Some(home.path().to_path_buf()), ..Default::default() };
+        let dir = home.path().join(".claude/projects").join(claude_project_dir_name("/tasks/web/solo"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("s.jsonl"), r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#).unwrap();
+        let (id, turns) = crate::remote_server::task_turns(&host, "w3", None);
+        assert_eq!(id, "w3");
+        assert_eq!(turns.unwrap().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["done"]);
+        let (_, none) = crate::remote_server::task_turns(&host, "w1", None);
+        assert!(none.unwrap_err().contains("no claude session transcript"));
+    }
+
     #[test]
     fn attach_refusal_keeps_the_connection_usable() {
         // No agent PTY registered: the attach errors as a normal Reply
@@ -15038,6 +15227,7 @@ mod caged_tests {
         for raw in [
             r#"{"cmd":"list"}"#,
             r#"{"cmd":"attach","task":"w1"}"#,
+            r#"{"cmd":"panel","task":"c1"}"#,
             r#"{"cmd":"tab","task":"w1","kind":{"tab":"shell"}}"#,
             r#"{"cmd":"diff","task":"w1"}"#,
             r#"{"cmd":"open"}"#,

@@ -56,6 +56,7 @@ import { useIsFullscreen } from "@/hooks/useIsFullscreen";
 import { useUpdate } from "@/store/update";
 import { onShownChanged } from "@/lib/shownTabs";
 import { initPlans } from "@/store/plans";
+import { initPanels } from "@/store/panels";
 import { listenCagedPartial, listenCagedSpawn } from "@/lib/cagedSpawnToast";
 import { listenCagedAsk } from "@/lib/cagedAsk";
 import { usePrefs } from "@/store/prefs";
@@ -230,6 +231,8 @@ export function App() {
     const unlistenShown = listen<string>("shown://changed", (e) => { void onShownChanged(e.payload); });
     // Each task's plan, its agent's `termic plan` (store/plans.ts).
     const stopPlans = initPlans();
+    // Lists that programs draw beside a task, `termic panel` (store/panels.ts).
+    const stopPanels = initPanels();
     // A caged agent created a task (lib/cagedSpawnToast.ts): a toast, no
     // focus change.
     const unlistenCagedSpawn = listenCagedSpawn();
@@ -282,6 +285,7 @@ export function App() {
       unlistenRemoteSeen.then(u => u()).catch(() => {});
       unlistenShown.then(u => u()).catch(() => {});
       stopPlans();
+      stopPanels();
       unlistenCagedSpawn.then(u => u()).catch(() => {});
       unlistenCagedPartial.then(u => u()).catch(() => {});
       unlistenCagedAsk.then(u => u()).catch(() => {});

@@ -340,8 +340,8 @@ fn relay_msg(node: &Node) -> Option<ServerMsg> {
 /// it runs on and its id. Its terminals are this desktop's (PtyManager
 /// slots that forward to the box), so only its transcript, a file on the
 /// box, is asked there.
-fn server_task(s: &Session, task: &str) -> Option<(String, String)> {
-    let (projects, tasks) = s.host.projects_tasks();
+fn server_task(host: &dyn CliHost, task: &str) -> Option<(String, String)> {
+    let (projects, tasks) = host.projects_tasks();
     let t = tasks.iter().find(|t| !t.archived && (t.id == task || t.name == task))?;
     let server = projects.iter().find(|p| p.id == t.project_id)?.server.clone()?;
     Some((server, t.id.clone()))
@@ -362,10 +362,11 @@ fn seen_by_remote(s: &Session, task: &str) {
     }
 }
 
-/// A task's turns as a phone shows them: from the box for a server task,
-/// else read here. The task's id (when it resolves) and its turns.
-fn chat_turns(s: &Session, task: &str, tab: Option<&str>) -> (String, Result<Vec<wire::Turn>, String>) {
-    if let Some((server, task_id)) = server_task(s, task) {
+/// A task's turns as a phone and the window's panel show them: from the box
+/// for a server task, else read here. The task's id (when it resolves) and
+/// its turns.
+pub(crate) fn task_turns(host: &dyn CliHost, task: &str, tab: Option<&str>) -> (String, Result<Vec<wire::Turn>, String>) {
+    if let Some((server, task_id)) = server_task(host, task) {
         let rid = crate::remote_client::fresh_id();
         let r = match crate::remote_client::ask(&server, &rid, ClientMsg::Transcript { id: rid.clone(), task: task_id.clone(), tab: None }, Duration::from_secs(20)) {
             Ok(ServerMsg::Transcript { turns, error: None, .. }) => Ok(turns),
@@ -375,9 +376,9 @@ fn chat_turns(s: &Session, task: &str, tab: Option<&str>) -> (String, Result<Vec
         };
         return (task_id, r);
     }
-    match crate::cli_server::transcript_turns(s.host.as_ref(), task, tab) {
+    match crate::cli_server::transcript_turns(host, task, tab) {
         Ok((task_id, mut turns)) => {
-            let caged = s.host.projects_tasks().1.iter().find(|t| t.id == task_id)
+            let caged = host.projects_tasks().1.iter().find(|t| t.id == task_id)
                 .is_none_or(|t| t.docker_sandbox_enabled || t.effective_sandbox_mode() != crate::SandboxMode::Off);
             crate::shown::merge(&task_id, &mut turns, caged);
             (task_id, Ok(turns))
@@ -393,12 +394,12 @@ fn chat_loop(s: &Session, gen: u64, task: &str, tab: Option<&str>) {
     let mut sent: Vec<wire::Turn> = Vec::new();
     let mut first = true;
     let mut last_err: Option<String> = None;
-    let every = if server_task(s, task).is_some() { Duration::from_secs(3) } else { Duration::from_secs(1) };
+    let every = if server_task(s.host.as_ref(), task).is_some() { Duration::from_secs(3) } else { Duration::from_secs(1) };
     // Before the chat is read, which takes a while when it is long (and fails
     // when the agent keeps none): opening it is the visit.
     seen_by_remote(s, task);
     while !s.done.load(Ordering::SeqCst) && s.chat.load(Ordering::SeqCst) == gen {
-        let (task_id, turns) = chat_turns(s, task, tab);
+        let (task_id, turns) = task_turns(s.host.as_ref(), task, tab);
         if s.chat.load(Ordering::SeqCst) != gen {
             return;
         }
@@ -586,7 +587,7 @@ fn handle(s: &Arc<Session>, msg: ClientMsg) {
             let s = s.clone();
             std::thread::spawn(move || {
                 seen_by_remote(&s, &task);
-                let (task, turns) = chat_turns(&s, &task, tab.as_deref());
+                let (task, turns) = task_turns(s.host.as_ref(), &task, tab.as_deref());
                 let (turns, error) = match turns { Ok(t) => (t, None), Err(e) => (Vec::new(), Some(e)) };
                 send(&s, ServerMsg::Transcript { id, task, turns, error });
             });

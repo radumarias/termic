@@ -5082,6 +5082,7 @@ mod tests {
         // verb lands.
         const EXCLUDED: &[(&str, &str)] = &[
             ("attach", "a live TTY stream is not a tool call"),
+            ("panel", "a program keeps the connection open to hear button presses, which a tool call cannot"),
             ("quit", "tears down every agent; too destructive for a remote caller"),
             ("restart", "restarts the app under every agent; the person's call, like quit"),
             ("phone list", "who controls this computer is the person's business; notify_user status=true says which phones can be told"),

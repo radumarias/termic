@@ -250,6 +250,7 @@ Deeper references — read when working in that area:
 - [docs/e2e-tests.md](docs/e2e-tests.md) — written WebdriverIO e2e suite (run via `make e2e`); authoring lives in the `e2e` skill
 - [docs/e2e-coverage.md](docs/e2e-coverage.md) — e2e coverage checklist + roadmap (what's tested, what's next)
 - [docs/updates.md](docs/updates.md) — update channels: Stable and opt-in Beta, `make release-beta` / `make promote`, version numbering that makes leaving Beta safe
+- [docs/panels.md](docs/panels.md): `termic panel`, the tab a program draws beside a task: what it sends and hears, who may press a button, the conversation view
 - [docs/remote.md](docs/remote.md) — remote control: the sealed stream (phones, other computers in the sidebar, SSH servers via termic-server), QR phone pairing, answers bound to the question on screen
 - [docs/remote-testing.md](docs/remote-testing.md): run the remote stack on real machines (two desktops, an ssh server, the phone) and check each feature by hand
 - [docs/peers.md](docs/peers.md) — LAN pairing (Settings > Remote, Other computers): discovery, the pairing protocol and its threat model, the per-pair key, what a paired machine may do, `--peer` / the MCP `peer` argument / `peer_call`

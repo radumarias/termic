@@ -169,7 +169,10 @@ use std::io::{self, BufRead, Read, Write};
 ///
 /// v37: `update`, `restart`, `caffeinate` and `phone` drive the app itself.
 /// A v36 server does not know them.
-pub const PROTOCOL_VERSION: u32 = 37;
+///
+/// v38: `panel` draws a list beside a task and hears the buttons pressed in
+/// it. A v37 server does not know it.
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// What `mark` puts on a tab (GH #473). Termic sets done and needs-attention
 /// by itself from agent hooks and output parsing; this is the by-hand
@@ -1392,6 +1395,20 @@ pub enum Command {
         /// `shell` (the aux terminal is not in the strip).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<String>,
+        /// The CLI's working directory, for worktree-first resolution.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// Draw a panel beside a task for as long as the connection is open. On
+    /// acceptance it LEAVES the request/reply protocol, as `Attach` does:
+    /// the client sends a whole `Panel` a line, and the server sends
+    /// `PanelEvent` lines, `ready` first. One program at a time for a task.
+    /// cwd-aware when `task` absent.
+    Panel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         /// The CLI's working directory, for worktree-first resolution.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
@@ -2857,6 +2874,175 @@ pub fn parse_attach_line(line: &str) -> Result<AttachLine, String> {
     }
 }
 
+// ───────────────────────────── panels ────────────────────────────────
+
+/// Characters in a title, a label or a status.
+pub const PANEL_MAX_TITLE: usize = 40;
+/// Characters in an item's text or detail, or in the note.
+pub const PANEL_MAX_TEXT: usize = 4000;
+/// Buttons on one item.
+pub const PANEL_MAX_BUTTONS: usize = 4;
+/// Tasks behind one item.
+pub const PANEL_MAX_TASKS: usize = 20;
+/// Items in all sections together.
+pub const PANEL_MAX_ITEMS: usize = 200;
+pub const PANEL_MAX_SECTIONS: usize = 10;
+
+/// What a program shows beside a task (`Command::Panel`). Always the whole
+/// of it: a new one replaces the last.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    /// The tab's name.
+    pub title: String,
+    /// One thing to say above the list, such as why a press did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub sections: Vec<PanelSection>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelSection {
+    pub title: String,
+    pub items: Vec<PanelItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelItem {
+    /// Unique in the panel.
+    pub id: String,
+    /// Comes back with a press, so the program knows which wording of the
+    /// item was answered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<PanelButton>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<PanelTask>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelButton {
+    pub id: String,
+    pub label: String,
+}
+
+/// Who works on an item.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PanelTask {
+    /// The Termic task a click opens the conversation of, while there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Shown with how it is doing, but its conversation does not open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// Why this panel would not show well, in a sentence for whoever wrote the
+/// program.
+pub fn panel_problem(p: &Panel) -> Option<String> {
+    check_panel(p).err()
+}
+
+fn check_panel(p: &Panel) -> Result<(), String> {
+    fn line(what: &str, s: &str) -> Result<(), String> {
+        if s.trim().is_empty() {
+            return Err(format!("{what} is empty"));
+        }
+        if s.contains(['\n', '\r']) {
+            return Err(format!("{what} is more than one line"));
+        }
+        long(what, s, PANEL_MAX_TITLE)
+    }
+    fn long(what: &str, s: &str, max: usize) -> Result<(), String> {
+        if s.chars().count() > max { Err(format!("{what} is longer than {max} characters")) } else { Ok(()) }
+    }
+    fn many(what: &str, n: usize, max: usize) -> Result<(), String> {
+        if n > max { Err(format!("{what}: {n}, and at most {max} are shown")) } else { Ok(()) }
+    }
+    line("the panel's title", &p.title)?;
+    long("the note", p.note.as_deref().unwrap_or(""), PANEL_MAX_TEXT)?;
+    many("sections", p.sections.len(), PANEL_MAX_SECTIONS)?;
+    many("items", p.sections.iter().map(|s| s.items.len()).sum(), PANEL_MAX_ITEMS)?;
+    let mut ids = std::collections::HashSet::new();
+    for s in &p.sections {
+        line("a section's title", &s.title)?;
+        for i in &s.items {
+            if i.id.is_empty() {
+                return Err(format!("an item in {:?} has no id", s.title));
+            }
+            if !ids.insert(&i.id) {
+                return Err(format!("two items have the id {:?}", i.id));
+            }
+            if i.text.trim().is_empty() {
+                return Err(format!("item {:?} has no text", i.id));
+            }
+            long(&format!("the text of item {:?}", i.id), &i.text, PANEL_MAX_TEXT)?;
+            long(&format!("the detail of item {:?}", i.id), i.detail.as_deref().unwrap_or(""), PANEL_MAX_TEXT)?;
+            many(&format!("buttons of item {:?}", i.id), i.buttons.len(), PANEL_MAX_BUTTONS)?;
+            for (n, b) in i.buttons.iter().enumerate() {
+                line(&format!("the label of a button of item {:?}", i.id), &b.label)?;
+                if i.buttons[..n].iter().any(|o| o.id == b.id) {
+                    return Err(format!("two buttons of item {:?} have the id {:?}", i.id, b.id));
+                }
+            }
+            many(&format!("tasks of item {:?}", i.id), i.tasks.len(), PANEL_MAX_TASKS)?;
+            for t in &i.tasks {
+                line(&format!("the label of a task of item {:?}", i.id), &t.label)?;
+                if let Some(status) = &t.status {
+                    line(&format!("the status of {:?}", t.label), status)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A panel as a program wrote it, checked.
+pub fn parse_panel(line: &str) -> Result<Panel, String> {
+    let p: Panel = serde_json::from_str(line).map_err(|e| format!("that is not a panel: {e}"))?;
+    check_panel(&p)?;
+    Ok(p)
+}
+
+/// What a panel's program hears, a line each.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum PanelEvent {
+    /// The panel is this program's now.
+    Ready { owner_task: String },
+    /// The person pressed a button. The next `Panel` is the answer: until it
+    /// comes, the item shows as sent and takes no other press.
+    Press { item: String, version: String, button: String },
+    /// The last list was not shown, and why. The one before it stays.
+    Error { message: String },
+    /// From a newer Termic: skip it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A line of a panel session as the CLI reads it: events, or the `Reply` that
+/// refused the session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelLine {
+    Event(PanelEvent),
+    Done(Box<Reply>),
+}
+
+pub fn parse_panel_line(line: &str) -> Result<PanelLine, String> {
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if v.get("event").is_some() {
+        serde_json::from_value(v).map(PanelLine::Event).map_err(|e| e.to_string())
+    } else {
+        serde_json::from_value(v).map(|r| PanelLine::Done(Box::new(r))).map_err(|e| e.to_string())
+    }
+}
+
 // ───────────────────────────── wire budgets ──────────────────────────
 
 /// The JSON-escaped byte length of one char inside a JSON string:
@@ -4008,6 +4194,82 @@ mod tests {
             AttachLine::Frame(f) => assert_eq!(f.kind, "totally_new"),
             other => panic!("expected frame, got {other:?}"),
         }
+    }
+
+    fn panel_item(id: &str) -> PanelItem {
+        PanelItem { id: id.into(), text: "Go ahead with the plan?".into(), ..Default::default() }
+    }
+
+    fn panel(items: Vec<PanelItem>) -> Panel {
+        Panel { title: "Coordinator".into(), note: None, sections: vec![PanelSection { title: "Needs you".into(), items }] }
+    }
+
+    #[test]
+    fn a_panel_is_read_as_a_program_writes_it() {
+        // Only the title, the sections and each item's id and text are required.
+        let p = parse_panel(r#"{"title":"Coordinator","sections":[{"title":"Running","items":[{"id":"a","text":"Coder"}]}]}"#).unwrap();
+        assert_eq!(p.sections[0].items[0], PanelItem { id: "a".into(), text: "Coder".into(), ..Default::default() });
+        // Fields this version does not know are ignored (additive contract).
+        let p = parse_panel(
+            r#"{"title":"C","icon":"x","sections":[{"title":"S","items":[{"id":"a","version":"n1","text":"t","buttons":[{"id":"yes","label":"Approve","colour":"red"}],"tasks":[{"task":"w1","label":"Coder","locked":true},{"label":"Reviewer","status":"In"}]}]}]}"#,
+        )
+        .unwrap();
+        let i = &p.sections[0].items[0];
+        assert_eq!((i.version.as_str(), i.buttons[0].id.as_str()), ("n1", "yes"));
+        assert!(i.tasks[0].locked);
+        assert_eq!(i.tasks[1].task, None, "somebody Termic has no task for");
+        roundtrip(&p);
+    }
+
+    #[test]
+    fn a_panel_that_would_not_show_well_is_refused_with_the_reason() {
+        let bad = |p: Panel| panel_problem(&p).expect("refused");
+        assert!(panel_problem(&panel(vec![panel_item("a"), panel_item("b")])).is_none());
+        assert!(panel_problem(&Panel { title: "C".into(), ..Default::default() }).is_none(), "an empty panel is fine");
+        assert!(bad(Panel { title: " ".into(), ..Default::default() }).contains("title"));
+        assert!(bad(Panel { title: "x".repeat(PANEL_MAX_TITLE + 1), ..Default::default() }).contains("title"));
+        assert!(bad(Panel { title: "a\nb".into(), ..Default::default() }).contains("title"));
+        assert!(bad(panel(vec![panel_item("")])).contains("id"));
+        // Two items with one id could not be told apart in an answer, in
+        // different sections either.
+        let mut two = panel(vec![panel_item("a")]);
+        two.sections.push(two.sections[0].clone());
+        assert!(bad(two).contains("\"a\""));
+        assert!(bad(panel(vec![PanelItem { text: " ".into(), ..panel_item("a") }])).contains("text"));
+        assert!(bad(panel(vec![PanelItem { text: "x".repeat(PANEL_MAX_TEXT + 1), ..panel_item("a") }])).contains("text"));
+        assert!(bad(panel(vec![PanelItem { detail: Some("x".repeat(PANEL_MAX_TEXT + 1)), ..panel_item("a") }])).contains("detail"));
+        let button = |id: &str, label: &str| PanelButton { id: id.into(), label: label.into() };
+        let with = |buttons| panel(vec![PanelItem { buttons, ..panel_item("a") }]);
+        assert!(bad(with(vec![button("y", "")])).contains("button"));
+        assert!(bad(with(vec![button("y", "Yes"), button("y", "No")])).contains("\"y\""));
+        assert!(bad(with((0..=PANEL_MAX_BUTTONS).map(|n| button(&n.to_string(), "x")).collect())).contains("buttons"));
+        let agent = PanelTask { task: Some("w1".into()), label: "Coder".into(), ..Default::default() };
+        assert!(bad(panel(vec![PanelItem { tasks: vec![agent.clone(); PANEL_MAX_TASKS + 1], ..panel_item("a") }])).contains("tasks"));
+        assert!(bad(panel(vec![PanelItem { tasks: vec![PanelTask { label: "".into(), ..agent }], ..panel_item("a") }])).contains("label"));
+        assert!(bad(panel((0..=PANEL_MAX_ITEMS).map(|n| panel_item(&n.to_string())).collect())).contains("items"));
+        let sections = vec![PanelSection { title: "S".into(), items: vec![] }; PANEL_MAX_SECTIONS + 1];
+        assert!(bad(Panel { title: "C".into(), sections, ..Default::default() }).contains("sections"));
+        assert!(parse_panel("{").is_err());
+        assert!(parse_panel(r#"{"title":"","sections":[]}"#).is_err(), "parsing checks it too");
+    }
+
+    #[test]
+    fn panel_events_carry_what_was_pressed_and_read_apart_from_a_reply() {
+        let press = PanelEvent::Press { item: "a".into(), version: "n1".into(), button: "yes".into() };
+        for ev in [PanelEvent::Ready { owner_task: "w1".into() }, press.clone(), PanelEvent::Error { message: "x".into() }] {
+            roundtrip(&ev);
+            match parse_panel_line(&serde_json::to_string(&ev).unwrap()).unwrap() {
+                PanelLine::Event(back) => assert_eq!(back, ev),
+                other => panic!("expected event, got {other:?}"),
+            }
+        }
+        assert_eq!(serde_json::to_string(&press).unwrap(), r#"{"event":"press","item":"a","version":"n1","button":"yes"}"#);
+        let refused = Reply::err("1", ErrorCode::Unsupported, "taken");
+        match parse_panel_line(&serde_json::to_string(&refused).unwrap()).unwrap() {
+            PanelLine::Done(back) => assert_eq!(*back, refused),
+            other => panic!("expected the reply, got {other:?}"),
+        }
+        assert_eq!(parse_panel_line(r#"{"event":"later"}"#).unwrap(), PanelLine::Event(PanelEvent::Unknown));
     }
 
     #[test]

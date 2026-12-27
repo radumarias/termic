@@ -1,0 +1,151 @@
+// @vitest-environment happy-dom
+// The tab a program fills through `termic panel`: its lists, the buttons that
+// answer it, and the way into each agent's conversation.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
+const ipc = vi.hoisted(() => ({
+  panelsAll: vi.fn(), panelPress: vi.fn(), taskChat: vi.fn(), attentionQuestion: vi.fn(),
+  taskSetTabs: vi.fn(), detectClis: vi.fn(),
+}));
+vi.mock("@/lib/ipc", () => ipc);
+vi.mock("@/lib/tabFocus", () => ({ focusTerminalTab: vi.fn(), focusMainTab: vi.fn(), focusPaneTab: vi.fn() }));
+vi.mock("./PanelChat", () => ({ default: ({ taskId, onBack }: { taskId: string; onBack: () => void }) => createElement("button", { "data-testid": "chat", onClick: onBack }, taskId) }));
+
+import { i18n } from "@/lib/i18n";
+import { useApp } from "@/store/app";
+import { usePanels } from "@/store/panels";
+import { makeTask, resetAppStore } from "@/test-utils/store";
+import type { PanelView } from "@/lib/ipc";
+import { PanelTab } from "./PanelTab";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root;
+let host: HTMLDivElement;
+const q = (id: string) => Array.from(host.querySelectorAll<HTMLButtonElement>(`[data-testid="${id}"]`));
+
+const view = (over: Partial<PanelView> = {}): PanelView => ({
+  connected: true, pending: [],
+  panel: {
+    title: "Coordinator", note: "Checks passed",
+    sections: [
+      { title: "Needs you", items: [{ id: "a1", version: "n1", text: "Go ahead?\n1. Add the page", detail: "Small change", buttons: [{ id: "yes", label: "Approve" }, { id: "no", label: "Not yet" }], tasks: [{ task: "coder", label: "Coder", status: "Waiting" }] }] },
+      { title: "Running", items: [{ id: "r1", version: "", text: "Reviews", tasks: [{ task: "rev", label: "Codex", locked: true }, { label: "Claude", status: "In" }] }] },
+      { title: "Done", items: [] },
+    ],
+  },
+  ...over,
+});
+const show = async (v: PanelView, active = "lead", movedAt = 0) => {
+  await act(async () => usePanels.setState({ byOwner: { lead: v }, movedAt: { lead: movedAt } }));
+  await act(async () => root.render(createElement(PanelTab, { owner: "lead", taskId: active })));
+};
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  ipc.panelPress.mockResolvedValue(undefined);
+  await i18n.changeLanguage("en");
+  resetAppStore();
+  useApp.setState({ tasks: [makeTask({ id: "lead", name: "Lead" }), makeTask({ id: "coder", name: "coder-1" }), makeTask({ id: "rev", name: "rev-1" })] });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+describe("the panel tab", () => {
+  it("shows the note and every section that has something in it", async () => {
+    await show(view());
+    expect(q("panel-note")[0].textContent).toBe("Checks passed");
+    expect(q("panel-section").map(s => s.dataset.title)).toEqual(["Needs you", "Running"]);
+    expect(host.textContent).toContain("Go ahead?\n1. Add the page");
+    expect(host.textContent).toContain("Small change");
+    expect(q("panel-task")[0].textContent).toContain("Waiting");
+  });
+
+  it("shows a program's words as text, never as markup", async () => {
+    const v = view();
+    v.panel.sections[0].items[0].text = "<img src=x onerror=alert(1)> **bold**";
+    await show(v);
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toContain("<img src=x onerror=alert(1)> **bold**");
+  });
+
+  it("sends the button with the version of the item that was on screen", async () => {
+    await show(view());
+    await act(async () => q("panel-button")[1].click());
+    expect(ipc.panelPress).toHaveBeenCalledExactlyOnceWith("lead", "a1", "n1", "no");
+  });
+
+  it("ignores a click that lands right as the list moves", async () => {
+    await show(view(), "lead", Date.now());
+    await act(async () => q("panel-button")[0].click());
+    expect(ipc.panelPress).not.toHaveBeenCalled();
+  });
+
+  it("holds the item's buttons until the program answers", async () => {
+    await show(view({ pending: ["a1"] }));
+    expect(q("panel-button").every(b => b.disabled)).toBe(true);
+    expect(q("panel-item")[0].textContent).toContain("Sent");
+    await show(view());
+    expect(q("panel-button").every(b => !b.disabled)).toBe(true);
+  });
+
+  it("says so when the click came too late", async () => {
+    ipc.panelPress.mockRejectedValue("stale");
+    await show(view());
+    await act(async () => q("panel-button")[0].click());
+    expect(q("panel-stale")).toHaveLength(1);
+  });
+
+  it("keeps the last list readable, with nothing to press, once the program is gone", async () => {
+    await show(view({ connected: false }));
+    expect(q("panel-offline")[0].textContent).toContain("Coordinator");
+    expect(q("panel-button").every(b => b.disabled)).toBe(true);
+    expect(q("panel-task")[0].disabled, "the conversation can still be read").toBe(false);
+  });
+
+  it("opens an agent's conversation and comes back; a locked one stays shut", async () => {
+    await show(view());
+    expect(q("panel-task")[1].disabled).toBe(true);
+    expect(q("panel-task")[2].disabled, "nobody Termic has a task for").toBe(true);
+    expect(q("panel-task")[2].textContent).toContain("In");
+    await act(async () => q("panel-task")[0].click());
+    await vi.waitFor(() => expect(q("chat")).toHaveLength(1));
+    expect(q("chat")[0].textContent).toBe("coder");
+    await act(async () => q("chat")[0].click());
+    expect(q("panel-section")).toHaveLength(2);
+  });
+
+  it("closes a conversation the program locks", async () => {
+    await show(view());
+    await act(async () => q("panel-task")[0].click());
+    await vi.waitFor(() => expect(q("chat")).toHaveLength(1));
+    const locked = view();
+    locked.panel.sections[0].items[0].tasks![0].locked = true;
+    await show(locked);
+    expect(q("chat")).toHaveLength(0);
+  });
+
+  it("from an agent's task, leads back to the one that owns the panel", async () => {
+    await show(view());
+    expect(q("panel-owner")).toHaveLength(0);
+    const setActiveTask = vi.fn();
+    useApp.setState({ setActiveTask } as never);
+    await show(view(), "coder");
+    expect(q("panel-owner")[0].textContent).toContain("Lead");
+    await act(async () => q("panel-owner")[0].click());
+    expect(setActiveTask).toHaveBeenCalledWith("lead");
+  });
+
+  it("an empty panel says there is nothing yet", async () => {
+    await show(view({ panel: { title: "Coordinator", sections: [] } }));
+    expect(host.textContent).toContain("Nothing here yet");
+  });
+});

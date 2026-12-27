@@ -1085,7 +1085,7 @@ mod tests {
         assert!(caged_gate(&req(serde_json::from_str(r#"{"cmd":"prompts"}"#).unwrap()), None).is_ok());
         // archive passes the gate; `child_verb` holds it to the profile's opt-in.
         assert!(caged_gate(&req(serde_json::from_str(r#"{"cmd":"archive","task":"t"}"#).unwrap()), None).is_ok());
-        for raw in [r#"{"cmd":"list"}"#, r#"{"cmd":"attach","task":"t"}"#, r#"{"cmd":"open"}"#] {
+        for raw in [r#"{"cmd":"list"}"#, r#"{"cmd":"attach","task":"t"}"#, r#"{"cmd":"panel","task":"t"}"#, r#"{"cmd":"open"}"#] {
             let cmd: Command = serde_json::from_str(raw).unwrap();
             let e = caged_gate(&req(cmd), None).unwrap_err();
             assert_eq!(e.code, ErrorCode::Unsupported, "{raw}");

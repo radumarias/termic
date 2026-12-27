@@ -98,6 +98,7 @@ pub fn write_report(target: &std::path::Path, body: &[u8]) -> std::io::Result<()
 pub mod attach;
 pub mod client;
 pub mod output;
+pub mod panel;
 
 /// The version `termic --version` prints. It is the APP version, injected
 /// at build time via `TERMIC_APP_VERSION` (src-tauri/build.rs and
@@ -835,6 +836,42 @@ target closed underneath the session (agent exited or task archived)."
         /// Detach key sequence (Docker grammar: e.g. ctrl-\\ or ctrl-p,ctrl-q).
         #[arg(long, value_name = "SEQ", default_value = "ctrl-\\")]
         detach_keys: String,
+    },
+
+    /// Draw a list with buttons beside a task, and hear what is pressed.
+    #[command(
+        after_help = "For programs: a tab beside the task's files shows what yours sends, for as long \
+as it keeps this command running. Write the WHOLE panel to stdin as one line of \
+JSON each time something changes, and read events from stdout, one JSON object \
+a line.
+
+A panel: {\"title\", \"note\"?, \"sections\": [{\"title\", \"items\": [{\"id\", \"version\"?, \
+\"text\", \"detail\"?, \"buttons\"?: [{\"id\", \"label\"}], \"tasks\"?: [{\"task\"?, \"label\", \
+\"status\"?, \"locked\"?}]}]}]}. The title names the tab. Item ids are unique in the \
+panel. A task with a Termic task id opens that task's conversation on a click, \
+unless it is locked.
+
+Events: {\"event\": \"ready\", \"owner_task\"} once; {\"event\": \"press\", \"item\", \
+\"version\", \"button\"} when the person presses a button; {\"event\": \"error\", \
+\"message\"} when a list could not be shown (the last good one stays). Skip events \
+you do not know. After a press the item shows as sent until your next panel, so \
+always send one. Only the person can press a button: no command does.
+
+One program at a time draws a task's panel. When yours ends, the list stays to \
+read, marked as not connected; send an empty \"sections\" first to take it away. \
+Without <TASK>, resolves from the current directory. --output-format is ignored.
+
+Exit codes: 0 stdin closed, 1 error (unknown task, or another program has the \
+panel), 4 app not running, 5 CLI disabled, 6 refused, 8 connection lost (Termic \
+quit)."
+    )]
+    Panel {
+        /// Task name, task id, or qualified project/name. Omitted:
+        /// resolved from the current directory.
+        task: Option<String>,
+        /// Project name, to disambiguate. Requires a task name.
+        #[arg(long, requires = "task")]
+        project: Option<String>,
     },
 
     /// Print the agent's recent terminal output (server-side backlog).
@@ -2598,6 +2635,7 @@ fn peer_guard(cmd: &Cmd) -> Result<(), CliError> {
         Cmd::Attach { .. } => {
             refuse("attach does not reach across machines; use `logs` and `send` with --peer")
         }
+        Cmd::Panel { .. } => refuse("a panel shows in this machine's window; drop --peer"),
         Cmd::Send { here: true, .. } => refuse(
             "--here names a task on this machine; with --peer, name the task on the other one",
         ),
@@ -2735,6 +2773,11 @@ fn execute(cli: &Cli) -> Result<Output, CliError> {
                 cwd,
             };
             attach::run_attach(conn, &token, wire, seq, detach_keys, *resize)
+        }
+        Cmd::Panel { task, project } => {
+            let cwd = std::env::current_dir().ok().map(|p| p.to_string_lossy().into_owned());
+            let wire = proto::Command::Panel { task: task.clone(), project: project.clone(), cwd };
+            panel::run(conn, &token, wire)
         }
         Cmd::Apply { task, project, yes } => {
             execute_apply(&mut conn, &token, format, task, project.as_deref(), *yes, &paths)
@@ -4554,8 +4597,8 @@ fn verb_exit_codes(name: &str) -> Vec<i32> {
         // Fully local (no socket): only success, an unknown command
         // name, and the in-cage refusal that precedes it are reachable.
         "help" => vec![0, 1, 6],
-        // The peer verbs act on this machine only (--peer is refused).
-        "peer list" | "peer pair" | "peer unpair" | "peer rename" => vec![0, 1, 4, 5, 6, 8],
+        // These act on this machine only (--peer is refused).
+        "peer list" | "peer pair" | "peer unpair" | "peer rename" | "panel" => vec![0, 1, 4, 5, 6, 8],
         // COMMON, and every code in it is genuinely reachable: 4 and 8 when
         // the app exits underneath us (a second `quit`, or Cmd-Q while a
         // human sits on the confirmation), which is why `after_help` lists
@@ -5237,7 +5280,7 @@ mod tests {
         // apply is destructive-adjacent: the task name is REQUIRED.
         assert!(Cli::try_parse_from(["termic", "apply"]).is_err());
         // --project still needs a task name on the cwd-aware verbs.
-        for verb in ["logs", "result", "diff", "path", "attach"] {
+        for verb in ["logs", "result", "diff", "path", "attach", "panel"] {
             assert!(
                 Cli::try_parse_from(["termic", verb, "--project", "web"]).is_err(),
                 "{verb} --project without a task must not parse"
@@ -5773,6 +5816,7 @@ mod tests {
             "scratchpad list", "scratchpad new", "scratchpad write", "scratchpad read",
             "scratchpad rm", "scratchpad clear",
             "schedule list", "schedule show", "schedule set", "schedule run", "schedule delete",
+            "panel",
         ] {
             assert!(names.contains(&expected), "missing {expected} in {names:?}");
         }
@@ -5991,6 +6035,7 @@ mod tests {
         let guard = |args: &[&str]| peer_guard(&Cli::try_parse_from(args).unwrap().cmd);
         assert!(guard(&["termic", "peer", "list"]).is_err(), "peer verbs act here");
         assert!(guard(&["termic", "attach", "t"]).is_err(), "attach is a local TTY");
+        assert!(guard(&["termic", "panel", "t"]).is_err(), "a panel shows in this machine's window");
         let here = guard(&["termic", "send", "--here", "-p", "x"]).unwrap_err();
         assert!(here.message.contains("--here"), "{}", here.message);
         assert!(guard(&["termic", "send", "t", "-p", "x"]).is_ok());

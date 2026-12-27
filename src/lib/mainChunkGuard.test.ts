@@ -54,6 +54,9 @@ const FORBIDDEN_LOCAL = [
   // Overlays nobody sees at first paint, ~665K between them: App.tsx lazy-loads
   // both, which took ~23 ms off first paint (docs/perf-ci.md, 2026-12-09).
   "components/settings/Settings", "components/dialogs/Dialogs",
+  // The markdown engine comes with an agent's conversation in a program's
+  // panel, which most windows never open: PanelTab lazy-loads it.
+  "components/task/PanelChat", "lib/markdown/engine",
 ];
 
 const EXTS = [".ts", ".tsx", ".js", ".jsx"];

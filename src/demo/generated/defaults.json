@@ -376,6 +376,8 @@
  "open_path": null,
  "open_with_app": null,
  "open_with_apps": [],
+ "panel_press": null,
+ "panels_all": {},
  "path_exists": false,
  "path_is_git_repo": false,
  "peer_pair": {
@@ -823,6 +825,7 @@
   "files": [],
   "count": 0
  },
+ "task_chat": [],
  "task_commit": null,
  "task_create": {
   "id": "",

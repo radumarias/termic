@@ -111,6 +111,7 @@ mod build_dirs;
 mod sudo_touchid;
 mod shown;
 mod plans;
+mod panels;
 mod updates;
 mod token_usage;
 mod app_verbs;
@@ -14124,6 +14125,16 @@ async fn attention_answer(app: AppHandle, task_id: String, question_id: String, 
         }
         let bytes = termic_remote::unb64(&keys).ok_or("bad keys")?;
         pty_write_inner(&manager, &pty, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A task's conversation, as the phone app shows it.
+#[tauri::command]
+async fn task_chat(app: AppHandle, task_id: String) -> Result<Vec<termic_remote::wire::Turn>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        remote_server::task_turns(&cli_server::tauri_host(app, String::new()), &task_id, None).1
     })
     .await
     .map_err(|e| e.to_string())?
@@ -32565,6 +32576,9 @@ pub fn run() {
             relaunch_after_update,
             accessibility::accessibility_requested,
             shown::shown_list,
+            panels::panels_all,
+            panels::panel_press,
+            task_chat,
             plans::plans_all,
             plans::plans_clear_done,
             plans::plans_clear,

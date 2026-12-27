@@ -39,6 +39,8 @@ import { FileTree } from "./FileTree";
 import { FileSearch } from "./FileSearch";
 import { ScratchpadPanel } from "./ScratchpadPanel";
 import { GitPanel } from "./GitPanel";
+import { PanelTab } from "./PanelTab";
+import { panelAsks, panelOwner, usePanels } from "@/store/panels";
 import { ResizeHandle } from "@/components/ui/ResizeHandle";
 import { useScriptRuns, useRunState } from "@/store/scriptRuns";
 import { kbd } from "@/lib/platform";
@@ -71,7 +73,13 @@ export function RightPanel() {
   const addTab = useApp(s => s.addTab);
   const split = useApp(s => !!s.terminalSplit[task?.id ?? ""]);
   const toggleSplit = useApp(s => s.toggleTerminalSplit);
-  const [view, setView] = useState<"files" | "changes" | "scratchpad">("files");
+  const [picked, setView] = useState<"files" | "changes" | "scratchpad" | "panel">("files");
+  // A panel some program draws for this task, or that lists it. Without one
+  // the pick waits: it is back with the next task that has one.
+  const panel = usePanels(s => panelOwner(s.byOwner, task?.id));
+  const panelTitle = usePanels(s => panel ? s.byOwner[panel].panel.title : "");
+  const asks = usePanels(s => panel ? panelAsks(s.byOwner[panel]) : 0);
+  const view = picked === "panel" && !panel ? "files" : picked;
   // The "review the changes" tip (docs/guide.md), on the Git tab: this task
   // has changed files, no agent in it is still working, and the user is not
   // already on the Git view. Held for a few seconds so it does not land on
@@ -549,11 +557,15 @@ export function RightPanel() {
         }}
       />
       <header className="flex h-10 shrink-0 items-stretch border-b border-[var(--color-border-soft)]">
-        <RTab label={t("rightPanel.allFiles")} active={view === "files"} onClick={() => setView("files")} />
-        <RTab label={t("rightPanel.git")} active={view === "changes"} onClick={() => setView("changes")}
+        <RTab label={t("rightPanel.allFiles")} active={view === "files"} fit={!!panel} onClick={() => setView("files")} />
+        <RTab label={t("rightPanel.git")} active={view === "changes"} fit={!!panel} onClick={() => setView("changes")}
           guide={reviewTip}
           badge={(gitStatus?.total_changed ?? 0) > 0 ? gitStatus!.total_changed : undefined}
           repoBadge={(gitStatus?.repos_changed ?? 0) > 1 ? gitStatus!.repos_changed : undefined} />
+        {panel && (
+          <RTab label={panelTitle} active={view === "panel"} fit onClick={() => setView("panel")}
+            badge={asks || undefined} badgeTip={t("panel.asksTip", { count: asks })} />
+        )}
         {/* Scratchpad LAST and visibly a different kind of tab. All files and
             Git are the two views of the task's checkout and share the strip
             evenly; the scratchpad is notes that are not in the repo at all,
@@ -588,6 +600,8 @@ export function RightPanel() {
         <FileSearch taskId={task.id} reloadToken={fileTreeReload + fileTreeNonce + fsRevision + focusReload}>
           <FileTree taskId={task.id} reloadToken={fileTreeReload + fileTreeNonce + fsRevision + focusReload} refreshToken={fileTreeReload} />
         </FileSearch>
+      ) : view === "panel" && panel ? (
+        <PanelTab key={panel} owner={panel} taskId={task.id} />
       ) : view === "scratchpad" ? (
         <div className="min-h-0 flex-1 overflow-auto py-1">
           <ScratchpadPanel taskId={task.id} projectId={task.project_id} reloadToken={fileTreeReload + fileTreeNonce + fsRevision + focusReload} />
@@ -1034,8 +1048,13 @@ function ScriptStream({ taskId, kind, run, hasScript, dismissKey, onStart, onCon
 // = plain dim text, hover = soft hover. Count appears as plain faint
 // text alongside the label (no accent-colored badge pill) so a "0"
 // reads as informational rather than urgent.
-function RTab({ label, active, badge, repoBadge, onClick, icon, guide }: {
-  label: string; active: boolean; badge?: number; repoBadge?: number; onClick: () => void;
+function RTab({ label, active, badge, badgeTip, repoBadge, onClick, icon, guide, fit }: {
+  label: string; active: boolean; badge?: number;
+  /** What the badge counts, when not changed files. */
+  badgeTip?: string; repoBadge?: number; onClick: () => void;
+  /** Room by the length of the label instead of equal parts: with a
+   *  program's tab in the strip there is none to spare. */
+  fit?: boolean;
   /** A tip pointing at this tab (`useTip`'s return value). */
   guide?: string;
   /** Marks a tab that is not a view of the checkout: drawn as this icon
@@ -1058,7 +1077,8 @@ function RTab({ label, active, badge, repoBadge, onClick, icon, guide }: {
         // the active state colours `border-color`, which painted a divider
         // on the left edge orange too, an L-shaped accent that read as a
         // rendering bug.
-        icon ? "w-9 shrink-0" : "flex-1 text-[13px]",
+        icon ? "w-9 shrink-0" : "min-w-0 px-1 text-[13px]",
+        !icon && (fit ? "flex-auto" : "flex-1"),
         active
           ? "border-[var(--color-accent)] bg-[var(--color-bg)] text-[var(--color-fg)]"
           : "border-transparent text-[var(--color-fg-dim)] hover:text-[var(--color-fg)]",
@@ -1066,7 +1086,7 @@ function RTab({ label, active, badge, repoBadge, onClick, icon, guide }: {
       title={icon ? label : undefined}
       aria-label={icon ? label : undefined}
     >
-      {icon ?? label}
+      {icon ?? <span className="truncate">{label}</span>}
       {/* Repos-changed badge (green) — only when more than one repo has
           changes. Sits before the total so it reads "N repos, M files". */}
       {repoBadge !== undefined && (
@@ -1080,7 +1100,7 @@ function RTab({ label, active, badge, repoBadge, onClick, icon, guide }: {
       {/* Total changed files (accent). */}
       {badge !== undefined && (
         <span
-          title={t("rightPanel.filesChangedTip", { count: badge })}
+          title={badgeTip ?? t("rightPanel.filesChangedTip", { count: badge })}
           className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--color-accent)] px-1.5 text-[11px] font-semibold leading-none text-[var(--color-accent-fg)] tabular-nums"
         >
           {badge}

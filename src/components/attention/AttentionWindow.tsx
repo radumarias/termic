@@ -8,13 +8,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import type { WaitingTask } from "@/lib/attentionPanel";
-
-interface QuestionOption { label: string; keys: string; selected: boolean }
-interface Question { id: string; kind: string; title: string; body: string; options: QuestionOption[] }
-
-/** Options that open the agent's own text box: nothing to click here. */
-const freeText = (label: string) => /^(type something\.?|chat about this)$/i.test(label.trim());
+import { freeText, type WaitingTask } from "@/lib/attentionPanel";
+import { attentionAnswer, attentionQuestion, type AgentQuestion, type AgentQuestionOption } from "@/lib/ipc";
 
 /** How often the questions are read again while the panel is up. */
 const REFRESH_MS = 1500;
@@ -22,7 +17,7 @@ const REFRESH_MS = 1500;
 export function AttentionWindow() {
   const { t } = useTranslation("chrome");
   const [list, setList] = useState<WaitingTask[]>([]);
-  const [questions, setQuestions] = useState<Record<string, Question | null>>({});
+  const [questions, setQuestions] = useState<Record<string, AgentQuestion | null>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,7 +28,7 @@ export function AttentionWindow() {
 
   const refresh = useCallback(async (tasks: WaitingTask[]) => {
     const entries = await Promise.all(tasks.map(async x =>
-      [x.taskId, await invoke<Question | null>("attention_question", { taskId: x.taskId }).catch(() => null)] as const));
+      [x.taskId, await attentionQuestion(x.taskId).catch(() => null)] as const));
     setQuestions(Object.fromEntries(entries));
   }, []);
 
@@ -44,9 +39,9 @@ export function AttentionWindow() {
     return () => clearInterval(id);
   }, [list, refresh]);
 
-  const answer = async (task: string, q: Question, o: QuestionOption) => {
+  const answer = async (task: string, q: AgentQuestion, o: AgentQuestionOption) => {
     setBusy(`${task}:${o.label}`);
-    const ok = await invoke("attention_answer", { taskId: task, questionId: q.id, keys: o.keys }).then(() => true, () => false);
+    const ok = await attentionAnswer(task, q.id, o.keys).then(() => true, () => false);
     // Answered: the main window clears the wait as typing the answer would
     // (the keys went to the PTY directly, so no keystroke there did it).
     if (ok) void emitTo("main", "attention://answered", { taskId: task }).catch(() => {});

@@ -1647,6 +1647,39 @@ export const plansAll = () => invoke<Record<string, PlanItem[]>>("plans_all");
 export const planClear = (taskId: string) => invoke<PlanItem[]>("plans_clear", { taskId });
 export const planClearDone = (taskId: string) => invoke<PlanItem[]>("plans_clear_done", { taskId });
 
+/** What a program draws beside a task with `termic panel` (panels.rs). */
+export interface PanelButton { id: string; label: string }
+export interface PanelTask { task?: string; label: string; status?: string; locked?: boolean }
+export interface PanelItem {
+  id: string; version?: string; text: string; detail?: string;
+  buttons?: PanelButton[]; tasks?: PanelTask[];
+}
+export interface PanelSection { title: string; items: PanelItem[] }
+export interface Panel { title: string; note?: string; sections: PanelSection[] }
+/** `connected`: its program is there to hear a press. `pending`: items pressed
+ *  since its last list. */
+export interface PanelView { connected: boolean; pending: string[]; panel: Panel }
+export const panelsAll = () => invoke<Record<string, PanelView>>("panels_all");
+/** Rejects with "stale" when that button is no longer what the panel shows. */
+export const panelPress = (owner: string, item: string, version: string, button: string) =>
+  invoke<void>("panel_press", { owner, item, version, button });
+
+/** One turn of a task's conversation, as the phone shows it (wire.rs `Turn`). */
+export interface ChatTurn {
+  role: "user" | "assistant" | "tool"; text: string; tool?: string; detail?: string;
+  /** A tool call that has not returned. */
+  pending?: boolean;
+}
+export const taskChat = (taskId: string) => invoke<ChatTurn[]>("task_chat", { taskId });
+
+/** The question an agent's screen is asking, with the keys each answer types. */
+export interface AgentQuestionOption { label: string; keys: string; selected: boolean }
+export interface AgentQuestion { id: string; kind: string; title: string; body: string; options: AgentQuestionOption[] }
+export const attentionQuestion = (taskId: string) => invoke<AgentQuestion | null>("attention_question", { taskId });
+/** Rejects with "stale" when the screen no longer shows that question. */
+export const attentionAnswer = (taskId: string, questionId: string, keys: string) =>
+  invoke<void>("attention_answer", { taskId, questionId, keys });
+
 /** Files an agent showed the user (shown.rs), by id. */
 export interface ShownItem { id: string; name: string; mime: string; size: number; caption: string; at: string }
 export interface ShownListing { items: ShownItem[]; hidden: boolean }
