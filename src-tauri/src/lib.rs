@@ -14111,19 +14111,25 @@ fn agent_screen_question(manager: &PtyManager, pty: &str) -> Option<termic_remot
     termic_remote::screen::question(&termic_remote::screen::render(&bytes, rows, cols))
 }
 
-/// Answer the question `question_id` with an option's keys (base64). Refused
-/// as "stale" when the screen no longer shows that question (answered at the
-/// desk, or a new one), so a late tap never answers something else.
+/// The keys for the option at `option` of the question `question_id`, from
+/// what the screen shows now: they are steps from the row it has highlighted,
+/// which the person may have moved since. Refused as "stale" when it no longer
+/// shows that question (answered at the desk, or a new one), so a late tap
+/// never answers something else.
+fn answer_keys(live: Option<termic_remote::wire::Question>, question_id: &str, option: usize) -> Result<Vec<u8>, String> {
+    let live = live.filter(|q| q.id == question_id).ok_or("stale")?;
+    let chosen = live.options.get(option).ok_or("no such option")?;
+    Ok(termic_remote::unb64(&chosen.keys).ok_or("bad keys")?)
+}
+
+/// Answer the question `question_id` with one of its options, by its place.
 #[tauri::command]
-async fn attention_answer(app: AppHandle, task_id: String, question_id: String, keys: String) -> Result<(), String> {
+async fn attention_answer(app: AppHandle, task_id: String, question_id: String, option: usize) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri::Manager;
         let manager = app.state::<PtyManager>();
         let pty = find_role_pty(&manager, &task_id, "agent")?;
-        if agent_screen_question(&manager, &pty).map(|q| q.id).as_deref() != Some(question_id.as_str()) {
-            return Err("stale".into());
-        }
-        let bytes = termic_remote::unb64(&keys).ok_or("bad keys")?;
+        let bytes = answer_keys(agent_screen_question(&manager, &pty), &question_id, option)?;
         pty_write_inner(&manager, &pty, &bytes)?;
         // The keys went to the PTY directly, so no keystroke cleared the wait.
         cli_server::emit_answered(&app, &task_id, &pty);
@@ -41950,6 +41956,23 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         git_run(dir, &["config", key, &script.to_string_lossy()]);
         marker
+    }
+
+    #[test]
+    fn an_answer_is_typed_from_where_the_menu_stands_now() {
+        let screen = |rows: [&str; 3]| {
+            let lines: Vec<String> = ["Do you want to proceed?"].iter().chain(&rows).map(|l| l.to_string()).collect();
+            termic_remote::screen::question(&lines)
+        };
+        let seen = screen(["\u{276f} 1. Yes", "  2. Yes, and don't ask again", "  3. No"]).unwrap();
+        // The person pressed Down in the terminal since.
+        let live = || screen(["  1. Yes", "\u{276f} 2. Yes, and don't ask again", "  3. No"]);
+        assert_eq!(live().unwrap().id, seen.id, "still the same question");
+        assert_eq!(super::answer_keys(live(), &seen.id, 0).unwrap(), b"\x1b[A\r");
+        assert_eq!(super::answer_keys(live(), &seen.id, 2).unwrap(), b"\x1b[B\r");
+        assert!(super::answer_keys(live(), &seen.id, 3).is_err());
+        assert_eq!(super::answer_keys(live(), "another", 0).unwrap_err(), "stale");
+        assert_eq!(super::answer_keys(None, &seen.id, 0).unwrap_err(), "stale");
     }
 
     #[cfg(unix)]

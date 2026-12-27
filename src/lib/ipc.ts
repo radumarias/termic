@@ -1680,8 +1680,8 @@ export interface AgentQuestionOption { label: string; keys: string; selected: bo
 export interface AgentQuestion { id: string; kind: string; title: string; body: string; options: AgentQuestionOption[] }
 export const attentionQuestion = (taskId: string) => invoke<AgentQuestion | null>("attention_question", { taskId });
 /** Rejects with "stale" when the screen no longer shows that question. */
-export const attentionAnswer = (taskId: string, questionId: string, keys: string) =>
-  invoke<void>("attention_answer", { taskId, questionId, keys });
+export const attentionAnswer = (taskId: string, question: AgentQuestion, option: AgentQuestionOption) =>
+  invoke<void>("attention_answer", { taskId, questionId: question.id, option: question.options.indexOf(option) });
 
 /** Files an agent showed the user (shown.rs), by id. */
 export interface ShownItem { id: string; name: string; mime: string; size: number; caption: string; at: string }

@@ -1943,8 +1943,9 @@ default: Settings, Notifications, Needs-you panel (`attentionPanel` pref).
 - Questions are read off each agent's screen in Rust
   (`attention_question`, the screen reader a phone's question comes
   from), re-read every 1.5 s while the panel is up. An answer
-  (`attention_answer`) is bound to the question id and refused as stale
-  once the screen moved on. Options that only open the agent's text box
+  (`attention_answer`) names the question and the option's place in it. It
+  is refused as stale once the screen moved on, and its keys are worked out
+  from the row highlighted at that moment. Options that only open the agent's text box
   ("Type something") are not offered; Open brings the task up instead.
 - After an answer the panel tells the main window, which clears the
   tab's attention as typing the answer would: the keys went to the PTY

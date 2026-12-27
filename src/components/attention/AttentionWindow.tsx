@@ -41,7 +41,7 @@ export function AttentionWindow() {
 
   const answer = async (task: string, q: AgentQuestion, o: AgentQuestionOption) => {
     setBusy(`${task}:${o.label}`);
-    await attentionAnswer(task, q.id, o.keys).catch(() => {});
+    await attentionAnswer(task, q, o).catch(() => {});
     setBusy(null);
     void refresh(list);
   };

@@ -203,6 +203,20 @@ class Program {
     await waitVisible('[data-testid="panel-chat-question"]');
     expect(await browser.execute(() => [...document.querySelectorAll('[data-testid="panel-chat-option"]')].map(b => b.textContent))).toEqual(["Yes", "No"]);
     await snap("panel-question.png");
+    // With hardly any room, all of it can still be scrolled to.
+    expect(await browser.execute(() => {
+      const chat = document.querySelector<HTMLElement>('[data-testid="panel-chat"]')!;
+      chat.style.cssText = "flex: none; height: 90px";
+      const reached = ["panel-chat-option", "panel-chat-send"].map(id => {
+        const el = [...chat.querySelectorAll(`[data-testid="${id}"]`)].pop()!;
+        el.scrollIntoView({ block: "nearest" });
+        const r = el.getBoundingClientRect();
+        return r.bottom <= chat.getBoundingClientRect().bottom + 1 && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+      chat.style.cssText = "";
+      chat.scrollTop = 0;
+      return reached;
+    })).toEqual([true, true]);
     // Tried until it is taken: right after the question shows, a click is not.
     await browser.waitUntil(async () => {
       await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-testid="panel-chat-option"]')?.click());

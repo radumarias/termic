@@ -100,7 +100,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const { ref, settled } = useSettled(question?.id ?? "");
   const answer = (q: AgentQuestion, o: AgentQuestionOption) => settled() && void act(async () => {
     try {
-      await attentionAnswer(taskId, q.id, o.keys);
+      await attentionAnswer(taskId, q, o);
       setAnswered(taskId, { id: q.id, at: Date.now() });
     } catch (e) {
       setNote(e === "stale" ? t("panel.questionChanged") : String(e));
@@ -115,7 +115,9 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
     if (await look()) return setNote(t("panel.asksFirst", { agent: label }));
     try {
       const { mode } = await sendPromptHandler({ taskId, prompt, promptId: crypto.randomUUID() });
-      if (usePanels.getState().drafts[taskId] === draft) setDraft(taskId, "");
+      // Not what was typed after it in the meantime.
+      const now = usePanels.getState().drafts[taskId] ?? "";
+      if (now.startsWith(draft)) setDraft(taskId, now.slice(draft.length));
       following.current = true;
       if (mode === "queued") setNote(t("panel.queued", { agent: label }));
     } catch (e) {
@@ -126,7 +128,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
 
   const options = answers(question);
   return (
-    <div ref={ref} data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col text-[13px] text-[var(--color-fg)]">
+    <div ref={ref} data-testid="panel-chat" className="flex min-h-0 flex-1 flex-col overflow-y-auto text-[13px] text-[var(--color-fg)]">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-[var(--color-border-soft)] px-2">
         <Button size="icon" variant="ghost" data-testid="panel-chat-back" title={t("panel.back")} aria-label={t("panel.back")} onClick={onBack}>
           <ArrowLeft className="h-4 w-4" />

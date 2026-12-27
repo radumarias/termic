@@ -97,16 +97,19 @@ impl Panels {
         }
     }
 
-    /// Pass a press on. "stale" when the button is not one the person can
-    /// have seen, or the item was pressed already.
+    /// Pass a press on, once for each item. "stale" when the button is not one
+    /// the person can have seen.
     pub fn press(&self, owner: &str, item: &str, version: &str, button: &str) -> Result<(), String> {
         let mut slots = self.0.lock().unwrap();
         let slot = slots.get_mut(owner).filter(|slot| slot.drawn).ok_or(STALE)?;
         let shown = slot.panel.iter().flat_map(|p| &p.sections).flat_map(|s| &s.items).any(|i| {
             i.id == item && i.version == version && i.buttons.iter().any(|b| b.id == button)
         });
-        if !shown || slot.pending.iter().any(|p| p == item) {
+        if !shown {
             return Err(STALE.into());
+        }
+        if slot.pending.iter().any(|p| p == item) {
+            return Ok(());
         }
         let press = PanelEvent::Press { item: item.into(), version: version.into(), button: button.into() };
         slot.program.as_ref().and_then(|tx| tx.send(press).ok()).ok_or(STALE)?;
@@ -156,8 +159,9 @@ mod tests {
         let v = &p.all()["lead"];
         assert!(v.connected);
         assert_eq!(v.pending, ["a1"], "every window shows it as sent");
-        // A second click, from here or another window, sends nothing more.
-        assert_eq!(p.press("lead", "a1", "n1", "yes").unwrap_err(), "stale");
+        // A second click, from here or another window, sends nothing more, and
+        // is no error: the window would say that nothing was sent at all.
+        p.press("lead", "a1", "n1", "yes").unwrap();
         assert!(rx.try_recv().is_err());
         // The program's next list answers it, even with the same question.
         p.set("lead", asking("n1"));

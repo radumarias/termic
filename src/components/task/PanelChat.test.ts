@@ -202,7 +202,7 @@ describe("answering the question it asks", () => {
     ipc.attentionQuestion.mockResolvedValue(null);
     await act(async () => q("panel-chat-option")[1].click());
     await tick();
-    expect(ipc.attentionAnswer).toHaveBeenCalledExactlyOnceWith("coder", "q1", "Mg==");
+    expect(ipc.attentionAnswer).toHaveBeenCalledExactlyOnceWith("coder", QUESTION, QUESTION.options[1]);
     expect(q("panel-chat-question")).toHaveLength(0);
   });
 
@@ -285,6 +285,16 @@ describe("writing to it", () => {
     rpc.sendPromptHandler.mockResolvedValue({ mode: "queued", capable: true, tabId: "t1" });
     await write("and one more");
     expect(q("panel-chat-note")[0].textContent).toContain("finishes");
+  });
+
+  it("keeps only what was typed while it was being sent", async () => {
+    await mount();
+    let sent!: (v: object) => void;
+    rpc.sendPromptHandler.mockReturnValue(new Promise(r => { sent = r; }));
+    await write("use the old API");
+    await act(async () => usePanels.setState({ drafts: { coder: "use the old API and add tests" } }));
+    await act(async () => sent({ mode: "delivered" }));
+    expect(q<HTMLTextAreaElement>("panel-chat-input")[0].value).toBe(" and add tests");
   });
 
   it("sends on Enter, but not on the one that picks a word from an input method", async () => {
