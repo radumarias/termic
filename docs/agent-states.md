@@ -32,7 +32,7 @@ that distinction.
 | 4 | `working` + delegated `partial` | Some of that work came back; the rest runs on | outlined blue dot, or the ring when `partialDoneIndicator` is off | no | the remaining work, or the grace |
 | 5 | `done` | The turn ended | solid blue dot | YES | focusing the tab, or the next submit |
 | 6 | `done` / `idle` + delegated | The turn ended and left something running | blue dot, then the dashed ring once acknowledged | yes, once | the leftovers finishing, or the next turn |
-| 7 | attention (`unread.reason`) | The agent is blocked ON YOU: a permission prompt, a question | bell | YES | answering it (a key in that terminal, Escape, Ctrl-C) or the agent's done hook; NOT looking at it |
+| 7 | attention (`unread.reason`) | The agent is blocked ON YOU: a permission prompt, a question | bell | YES | answering it (a key in that terminal, Escape, Ctrl-C) or the agent's done hook; NOT looking at it; stopping the task, since the question goes with the terminal |
 | 8 | interrupted | You pressed Escape or Ctrl-C | nothing | no | (already over) |
 | 9 | failed | A run or setup script exited non-zero | red triangle | no | a re-run |
 | 10 | ceiling | termic gave up waiting after 20 minutes | nothing (clears to `idle`) | NO | the next heartbeat re-arms working |

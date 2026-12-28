@@ -1786,6 +1786,16 @@ describe("stopTask", () => {
     expect(tab.sessionId).toBe("sess-uuid");
   });
 
+  it("ends a wait for the person, and keeps what else is unread", () => {
+    // Its question went with the terminal, so nobody could answer the bell away.
+    seedRunningTask();
+    useApp.getState().markAttention(taskId, "t1", "attention", "Trust this folder?");
+    addTab(taskId, makeTermTab({ id: "t2" }));
+    useApp.getState().markAttention(taskId, "t2", "done");
+    useApp.getState().stopTask(taskId);
+    expect(useApp.getState().tabs[taskId].map(t => t.unread?.reason ?? null)).toEqual([null, "done"]);
+  });
+
   it("falls back to the dashboard when stopping the active task", () => {
     seedRunningTask();
     useApp.getState().stopTask(taskId);

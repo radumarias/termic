@@ -668,7 +668,9 @@ a new agent without context; without either flag that case is an error \
 naming both. If a stored session no longer resolves, --resume falls back to \
 a fresh agent and the prompt still delivers there (the app's own recovery \
 path). -p - reads the prompt from stdin, so `git diff | termic send \
-foo -p -` works. -P/--library delivers a prompt from the prompt library \
+foo -p -` works. A menu on the agent's screen that nobody knew of (\
+\"Trust this folder?\") is not typed into: the send fails, and the tab shows \
+that it needs you. -P/--library delivers a prompt from the prompt library \
 (see `termic prompts`); with -p too, the body arrives first, then a blank \
 line, then the text. --here targets the surrounding task ($TERMIC_TASK_ID); \
 without <TASK> or --here the task resolves from the current directory.
