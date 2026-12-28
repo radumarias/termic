@@ -60,7 +60,7 @@ import { startArchive } from "@/lib/archiveTask";
 import { withCreateLock } from "@/lib/createLock";
 import { markUnattendedSpawn, takeUnattendedSpawn } from "@/lib/unattendedSpawns";
 import { reportCliPromptDelivery } from "@/lib/cliPromptReports";
-import { agentTabFor, defaultAgentTab, deliverPromptWhenReady, waitForAgentPty } from "@/lib/agentDelivery";
+import { agentTabFor, defaultAgentTab, deliverPromptWhenReady, refuseForMenu, waitForAgentPty } from "@/lib/agentDelivery";
 import { deliverMessage } from "@/lib/agentSend";
 import { sinceLastInput } from "@/lib/userPresence";
 import {
@@ -648,6 +648,13 @@ async function deliverOrQueue(
   // Only that case: a delegated-idle agent is also "working" in the store and
   // has always been reset here, since its own loop has stopped.
   const intoLiveTurn = !!p.now && tab.workState === "working" && !tab.delegatedIdle;
+  // A tab already marked as waiting is one the sender can know about, and
+  // answering it with `send` is allowed. An unmarked menu is a surprise.
+  // Only the default agent's screen is read there (attention_question).
+  if (!intoLiveTurn && tab.unread?.reason !== "attention" && tab.id === agentTabFor(p.taskId)?.id) {
+    const menu = await refuseForMenu(p.taskId, tab);
+    if (menu) throw sendErr("asks_first", `${menu}. Answer it in Termic, then send again.`);
+  }
   if (!intoLiveTurn) {
     useApp.getState().patchTab(p.taskId, tab.id, { workState: "idle", unread: null });
   }

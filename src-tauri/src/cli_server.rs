@@ -3517,6 +3517,7 @@ fn parse_send_error(e: &str) -> (ErrorCode, String) {
         // The resolver's cache trailed the store: the tab closed between
         // resolution and delivery.
         "unknown_tab" => ErrorCode::NotFound,
+        "asks_first" => ErrorCode::Conflict,
         _ => ErrorCode::Internal,
     };
     (code, msg.trim().to_string())
@@ -14183,6 +14184,11 @@ mod tests {
                 "cli_send:not_capable: work-done detection is disabled for this agent.",
                 ErrorCode::Unsupported,
                 "work-done",
+            ),
+            (
+                "cli_send:asks_first: a menu is on the agent's screen (Trust this folder?); not typing.",
+                ErrorCode::Conflict,
+                "Trust this folder?",
             ),
             ("webview exploded", ErrorCode::Internal, "webview exploded"),
         ] {

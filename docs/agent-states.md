@@ -37,6 +37,14 @@ that distinction.
 | 9 | failed | A run or setup script exited non-zero | red triangle | no | a re-run |
 | 10 | ceiling | termic gave up waiting after 20 minutes | nothing (clears to `idle`) | NO | the next heartbeat re-arms working |
 
+Row 7 has one source that is not a signal from the agent. A menu shown before
+its first turn (trusting a folder) is one no hook reports, so the tab looks
+idle. When a prompt is about to be typed there (`termic new -p`, `termic
+send`, a schedule), `refuseForMenu` (`lib/agentDelivery.ts`) reads the screen:
+with a menu on it nothing is typed, because Enter would confirm whatever is
+highlighted, and the tab is marked `attention`. A tab that is already marked
+can still be answered with `termic send`.
+
 Row 10 is not a state the agent reported, and it is the only row that is a
 guess. It clears a spinner and deliberately says nothing else: announcing "your
 agent finished" on the strength of a timer is a claim termic has not earned.

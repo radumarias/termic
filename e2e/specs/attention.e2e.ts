@@ -8,9 +8,27 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { archiveTask, openTask, requireTermicApi, snap, submitToAgent, waitForAgentReady, waitForAppShell } from "../helpers";
+import { archiveTask, cliRpc, openTask, requireTermicApi, sidebarBadge, snap, submitToAgent, waitForAgentReady, waitForAppShell, waitForWorkBadge } from "../helpers";
 
 const isWindows = process.platform === "win32";
+
+/** The fake agent under another command, so that a case decides what it asks. */
+const addAgent = (id: string, name: string, command: string) => browser.execute(async (id, name, command) => {
+  const t = window.__termic!;
+  const s = await t.ipc.settingsLoad();
+  const fake = s.agents.find((a: any) => a.id === "fakeagent");
+  const caps = { ...fake.capabilities, yolo_args: [], resume_args: [], session_id_args: [], resume_id_args: [], name_args: [] };
+  s.agents = [...s.agents.filter((a: any) => a.id !== id), { ...fake, id, display_name: name, command, args: [], builtin: false, capabilities: caps }];
+  await t.ipc.settingsSave(s);
+  await t.useApp.getState().loadAll();
+}, id, name, command);
+
+const removeAgent = (id: string) => browser.execute(async (id) => {
+  const t = window.__termic!;
+  const s = await t.ipc.settingsLoad();
+  s.agents = s.agents.filter((a: any) => a.id !== id);
+  await t.ipc.settingsSave(s);
+}, id);
 
 /** The panel's handle, found by its own page; WebDriver is left on it. */
 async function panelHandle(): Promise<string | null> {
@@ -49,15 +67,7 @@ async function panelHandle(): Promise<string | null> {
       "",
     ].join("\n"));
     chmodSync(agent, 0o755);
-    await browser.execute(async (cmd) => {
-      const t = window.__termic!;
-      const s = await t.ipc.settingsLoad();
-      const fake = s.agents.find((a: any) => a.id === "fakeagent");
-      const caps = { ...fake.capabilities, yolo_args: [], resume_args: [], session_id_args: [], resume_id_args: [], name_args: [] };
-      s.agents = [...s.agents.filter((a: any) => a.id !== "askagent"), { ...fake, id: "askagent", display_name: "AskAgent", command: cmd, args: [], builtin: false, capabilities: caps }];
-      await t.ipc.settingsSave(s);
-      await t.useApp.getState().loadAll();
-    }, agent);
+    await addAgent("askagent", "AskAgent", agent);
     await browser.execute(() => window.__termic!.usePrefs.getState().setAttentionPanel(true));
   });
 
@@ -65,12 +75,7 @@ async function panelHandle(): Promise<string | null> {
     await browser.switchToWindow(mainHandle).catch(() => {});
     await browser.execute(() => window.__termic!.usePrefs.getState().setAttentionPanel(false));
     if (taskId) await archiveTask(taskId);
-    await browser.execute(async () => {
-      const t = window.__termic!;
-      const s = await t.ipc.settingsLoad();
-      s.agents = s.agents.filter((a: any) => a.id !== "askagent");
-      await t.ipc.settingsSave(s);
-    });
+    await removeAgent("askagent");
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
@@ -133,5 +138,63 @@ async function panelHandle(): Promise<string | null> {
       await browser.switchToWindow(mainHandle);
       return hidden;
     }, { timeout: 15_000, timeoutMsg: "the panel stayed up with nothing waiting" });
+  });
+});
+
+// A menu that comes before the agent's first turn (trusting a folder) is one
+// no hook reports. `termic send` used to type into it, and its Enter confirmed
+// whatever was highlighted.
+(isWindows ? describe.skip : describe)("a menu at an agent's start", () => {
+  const NAME = "e2e-trust";
+  let taskId = "";
+  let dir = "";
+  let marker = "";
+
+  before(async () => {
+    await waitForAppShell();
+    await requireTermicApi();
+    dir = mkdtempSync(path.join(tmpdir(), "termic-e2e-trust-"));
+    marker = path.join(dir, "typed");
+    const agent = path.join(dir, "trust.sh");
+    writeFileSync(agent, [
+      "#!/bin/sh",
+      "printf 'Do you trust this folder?\\r\\n\\342\\235\\257 1. No, exit\\r\\n  2. Yes\\r\\n'",
+      `while IFS= read -r l; do printf '%s\\n' "$l" >> '${marker}'; printf '\\033[2J\\033[Hready\\r\\n> '; done`,
+      "",
+    ].join("\n"));
+    chmodSync(agent, 0o755);
+    await addAgent("trustagent", "TrustAgent", agent);
+    taskId = await openTask(NAME, true, "trustagent");
+    await browser.waitUntil(async () => JSON.stringify((await cliRpc({ cmd: "logs", task: NAME })).data ?? "").includes("Yes"),
+      { timeout: 20_000, timeoutMsg: "the agent never showed its menu" });
+  });
+
+  after(async () => {
+    if (taskId) await archiveTask(taskId);
+    await removeAgent("trustagent");
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("gets nothing typed into it, and shows that it needs you", async () => {
+    expect(await sidebarBadge(taskId)).not.toBe("attention");
+    const sent = await cliRpc({ cmd: "send", task: NAME, prompt: "add the page" });
+    expect(sent.ok).toBe(false);
+    expect(JSON.stringify(sent.error)).toContain("not typing");
+    expect(existsSync(marker)).toBe(false);
+    await waitForWorkBadge(taskId, "attention");
+    await snap("attention-at-start.png");
+  });
+
+  it("is what `termic wait` reports", async () => {
+    const waited = await cliRpc({ cmd: "wait", task: NAME, timeout_ms: 10_000 });
+    expect(JSON.stringify(waited)).toContain("needs_input");
+  });
+
+  it("takes an answer sent on purpose, and then a prompt", async () => {
+    expect((await cliRpc({ cmd: "send", task: NAME, prompt: "2" })).ok).toBe(true);
+    await browser.waitUntil(() => existsSync(marker), { timeout: 10_000, timeoutMsg: "the answer never reached the agent" });
+    await browser.waitUntil(async () => (await cliRpc({ cmd: "send", task: NAME, prompt: "add the page" })).ok === true,
+      { timeout: 10_000, timeoutMsg: "the prompt was refused with no menu left" });
+    await browser.waitUntil(() => readFileSync(marker, "utf8").includes("add the page"), { timeout: 10_000, timeoutMsg: "the prompt never reached the agent" });
   });
 });

@@ -6,7 +6,7 @@
 // re-implements the selection tests a copy). The Rust side resolves the
 // selector to a TAB ID; everything here receives ids, and the store is
 // ground truth for what that id is NOW.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/ipc", () => ({
   ptyKill: vi.fn().mockResolvedValue(undefined),
@@ -25,6 +25,7 @@ vi.mock("@/lib/cliPromptReports", () => ({ reportCliPromptDelivery: vi.fn().mock
 import { sendPromptHandler, wakeAgentHandler } from "@/lib/cliRpc";
 import { useApp } from "@/store/app";
 import { deliverMessage } from "@/lib/agentSend";
+import { invoke } from "@tauri-apps/api/core";
 import { reportCliPromptDelivery } from "@/lib/cliPromptReports";
 import { takeUnattendedSpawn } from "@/lib/unattendedSpawns";
 import type { Task, Tab } from "@/lib/types";
@@ -59,6 +60,47 @@ const send = (over: Record<string, unknown> = {}) =>
   sendPromptHandler({
     taskId: "ws1", prompt: "run tests", promptId: "pid-1", ...over,
   });
+
+describe("send to an agent with a menu on its screen", () => {
+  const unread = () => (useApp.getState().tabs.ws1[0] as { unread?: unknown }).unread;
+  const showing = (q: unknown) =>
+    vi.mocked(invoke).mockImplementation(async cmd => (cmd === "attention_question" ? q : null) as never);
+  beforeEach(() => { vi.clearAllMocks(); seed([term()]); showing({ title: "Trust this folder?" }); });
+  afterEach(() => { vi.mocked(invoke).mockResolvedValue(null); });
+
+  it("types nothing into a menu no hook reported, and marks the agent as waiting", async () => {
+    // Enter would confirm whatever the menu has highlighted.
+    await expect(send()).rejects.toThrow(/^cli_send:asks_first: .*Trust this folder\?/);
+    expect(deliverMessage).not.toHaveBeenCalled();
+    expect(unread()).toMatchObject({ reason: "attention", message: "Trust this folder?" });
+  });
+
+  it("still answers a wait that is already marked, which is what a second send is for", async () => {
+    seed([term({ unread: { reason: "attention", since: 1 } })]);
+    expect((await send({ prompt: "1" })).mode).toBe("delivered");
+    expect(deliverMessage).toHaveBeenCalledWith("pty-1", "1");
+  });
+
+  it("delivers when the screen holds no menu, and when it can't be read", async () => {
+    showing(null);
+    expect((await send()).mode).toBe("delivered");
+    vi.mocked(invoke).mockRejectedValue(new Error("no such pty"));
+    expect((await send()).mode).toBe("delivered");
+    expect(unread()).toBeNull();
+  });
+
+  it("does not hold a message for another tab because of the agent's menu", async () => {
+    // Only the default agent's screen is read there.
+    seed([term(), term({ id: "t-second", cli: "codex", is_default: false, ptyId: "pty-2" })]);
+    expect((await send({ tabId: "t-second" })).mode).toBe("delivered");
+  });
+
+  it("queues behind a running turn without looking", async () => {
+    seed([term({ workState: "working" })]);
+    expect((await send()).mode).toBe("queued");
+    expect(invoke).not.toHaveBeenCalledWith("attention_question", expect.anything());
+  });
+});
 
 describe("send --tab: explicit target (GH #138 part 2)", () => {
   beforeEach(() => {

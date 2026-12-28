@@ -56,6 +56,20 @@ export async function waitForAgentPty(taskId: string, tabId?: string): Promise<b
   return false;
 }
 
+/** Why nothing may be typed: a menu is on the agent's screen, and Enter would
+ *  confirm whatever it has highlighted. Undefined when there is none, or when
+ *  the screen can't be read. A menu shown before the agent's first turn
+ *  (trusting a folder) is one no hook reports, so this marks the tab as
+ *  waiting: otherwise it looks idle to the person and to `termic wait`. */
+export async function refuseForMenu(taskId: string, tab: TerminalTab): Promise<string | undefined> {
+  const q = await invoke<{ title: string } | null>("attention_question", { taskId }).catch(() => null);
+  if (!q) return undefined;
+  if (tab.unread?.reason !== "attention") {
+    useApp.getState().markAttention(taskId, tab.id, "attention", q.title || undefined);
+  }
+  return `a menu is on the agent's screen (${q.title || "untitled"}); not typing`;
+}
+
 export type DeliveryResult = { ok: true; tabId: string } | { ok: false; error: string };
 
 /** Type `prompt` into the agent once it is ready, and say whether it landed.
@@ -86,8 +100,8 @@ export async function deliverPromptWhenReady(
   // it: codex's `n` is "Back to Agent Command Center", and the prompt is lost.
   // Only the agent's tab is read there (attention_question), so only then.
   if (ready !== "ready" && !tabId) {
-    const q = await invoke<{ title: string } | null>("attention_question", { taskId }).catch(() => null);
-    if (q) return fail(`a menu is on the agent's screen (${q.title || "untitled"}); not typing`);
+    const menu = await refuseForMenu(taskId, tab);
+    if (menu) return fail(menu);
   }
   try {
     // Clear any STALE done/attention state first (a real keyboard Enter
