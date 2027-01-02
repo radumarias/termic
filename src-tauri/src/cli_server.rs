@@ -1240,7 +1240,7 @@ pub(crate) fn dispatch_authenticated(
             handle_archive(&req.id, host, task, project.as_deref())
         }
         Command::Stop { task, project } => handle_stop(&req.id, host, task, project.as_deref()),
-        Command::Restore { task, project } => handle_restore(&req.id, host, task, project.as_deref()),
+        Command::Restore { task, project, skip_setup } => handle_restore(&req.id, host, task, project.as_deref(), *skip_setup),
         Command::Rename { task, project, name, cwd } => {
             handle_rename(&req.id, host, task.as_deref(), project.as_deref(), cwd.as_deref(), name)
         }
@@ -2424,36 +2424,6 @@ impl CagedNew<'_> {
     }
 }
 
-/// Why `new --allow-path` cannot take these, or None. A bad pattern has to fail
-/// here: in the rendered profile it would keep the agent from starting.
-fn allow_paths_error(paths: &[String], sandbox: Option<&str>, multi: bool) -> Option<String> {
-    if paths.is_empty() {
-        return None;
-    }
-    if matches!(sandbox, None | Some("off")) {
-        return Some("--allow-path widens the task's sandbox, so it needs --sandbox (monitor, enforce or enforce-fs)".into());
-    }
-    if multi {
-        return Some("--allow-path cannot combine with --member".into());
-    }
-    paths.iter().find_map(|p| {
-        let p = p.trim();
-        let wrong = if p.chars().any(char::is_control) {
-            "it holds a line break or another control character"
-        } else if let Some(pattern) = p.strip_prefix("regex:") {
-            match regex::Regex::new(&pattern.replace("$HOME", "/h").replace("$WORKSPACE", "/w")) {
-                Ok(_) if !pattern.trim().is_empty() => return None,
-                _ => "its pattern is not valid",
-            }
-        } else if p.starts_with(['/', '~']) || p.starts_with("$HOME") {
-            return None;
-        } else {
-            "it needs to be an absolute path, or regex:<pattern>"
-        };
-        Some(format!("cannot allow the path \"{}\": {wrong}", p.escape_debug()))
-    })
-}
-
 fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, caged: Option<&CagedNew>) -> Reply {
     let Command::New {
         name,
@@ -2467,7 +2437,6 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
         from,
         resume,
         sandbox,
-        allow_paths,
         yolo,
         account,
         project,
@@ -2500,9 +2469,6 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
                 format!("unknown sandbox mode \"{s}\" (off, monitor, enforce or enforce-fs)"),
             );
         }
-    }
-    if let Some(e) = allow_paths_error(allow_paths, sandbox.as_deref(), !members.is_empty()) {
-        return fail(ErrorCode::BadRequest, e);
     }
     // Import shape (GH #169): the clap layer already forbids this
     // combination, but the wire is a public surface of its own.
@@ -2852,7 +2818,6 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
         "from": from,
         "resume": resume,
         "sandbox": sandbox,
-        "allowPaths": allow_paths,
         "yolo": yolo,
         // Names may hold spaces and mixed case ("Client A"); the store is
         // keyed by the Settings spelling, so send that one.
@@ -5390,7 +5355,7 @@ fn handle_stop(id: &str, host: &dyn CliHost, task: &str, project: Option<&str>) 
 
 /// Take a task out of the archive. The names of archived tasks are free to
 /// use again, so several can share one: then only an id says which.
-fn handle_restore(id: &str, host: &dyn CliHost, task: &str, project: Option<&str>) -> Reply {
+fn handle_restore(id: &str, host: &dyn CliHost, task: &str, project: Option<&str>, skip_setup: bool) -> Reply {
     let (projects, tasks) = host.projects_tasks();
     let mut found: Vec<&Task> = tasks.iter().filter(|t| t.archived && t.id == task).collect();
     if found.is_empty() {
@@ -5409,7 +5374,7 @@ fn handle_restore(id: &str, host: &dyn CliHost, task: &str, project: Option<&str
             return Reply::err(id, ErrorCode::Ambiguous, format!("several archived tasks are called \"{task}\"; name one by id: {}", ids.join(", ")));
         }
     };
-    if let Err(e) = host.rpc("restore_task", serde_json::json!({ "taskId": t.id }), ARCHIVE_TIMEOUT) {
+    if let Err(e) = host.rpc("restore_task", serde_json::json!({ "taskId": t.id, "skipSetup": skip_setup }), ARCHIVE_TIMEOUT) {
         return Reply::err(id, ErrorCode::Internal, format!("restore failed ({e})"));
     }
     let project = projects.iter().find(|p| p.id == t.project_id).map(|p| p.name.clone()).unwrap_or_else(|| t.project_id.clone());
@@ -9435,7 +9400,6 @@ mod tests {
             from: None,
             resume: None,
             sandbox: None,
-            allow_paths: Vec::new(),
             yolo: false,
             account: None,
             project: project.map(str::to_string),
@@ -9609,39 +9573,6 @@ mod tests {
         }
         let err = handle(&req(cmd, Some("tok")), &host).error.unwrap();
         assert_eq!(err.code, ErrorCode::Unsupported);
-    }
-
-    #[test]
-    fn new_passes_allowed_paths_on_and_refuses_ones_that_cannot_work() {
-        let with = |mode: Option<&str>, paths: &[&str]| {
-            let mut cmd = new_cmd("shiny", Some("web"));
-            if let Command::New { sandbox, allow_paths, .. } = &mut cmd {
-                *sandbox = mode.map(str::to_string);
-                *allow_paths = paths.iter().map(|p| p.to_string()).collect();
-            }
-            cmd
-        };
-        let host = StubHost::default();
-        host.script_rpc("new_task", Ok(serde_json::json!({ "taskId": "nw1", "spawned": true })));
-        handle(&req(with(Some("enforce-fs"), &["/Users/u/.cache", "regex:^$HOME/\\.x$"]), Some("tok")), &host);
-        let calls = host.rpc_calls.lock().unwrap();
-        assert_eq!(calls[0].1["allowPaths"], serde_json::json!(["/Users/u/.cache", "regex:^$HOME/\\.x$"]));
-
-        // no sandbox to widen, a path that depends on the caller's folder, and
-        // a pattern that would keep the agent from starting.
-        for (mode, paths) in [
-            (None, ["/Users/u/.cache"]),
-            (Some("off"), ["/Users/u/.cache"]),
-            (Some("enforce"), ["cache"]),
-            (Some("enforce"), [" "]),
-            (Some("enforce"), ["regex:("]),
-            (Some("enforce"), ["/Users/u/a\nb"]),
-        ] {
-            let host = StubHost::default();
-            let err = handle(&req(with(mode, &paths), Some("tok")), &host).error.unwrap();
-            assert_eq!(err.code, ErrorCode::BadRequest, "{mode:?} {paths:?}");
-            assert!(host.rpc_calls.lock().unwrap().is_empty(), "nothing was created");
-        }
     }
 
     #[test]
@@ -10396,13 +10327,13 @@ mod tests {
         let solo = host.tasks.iter_mut().find(|t| t.name == "solo").unwrap();
         solo.archived = true;
         let id = solo.id.clone();
-        let restore = |task: &str, host: &StubHost| handle(&req(Command::Restore { task: task.into(), project: None }, Some("tok")), host);
+        let restore = |task: &str, host: &StubHost| handle(&req(Command::Restore { task: task.into(), project: None, skip_setup: true }, Some("tok")), host);
         for name in ["solo", id.as_str()] {
             host.script_rpc("restore_task", Ok(serde_json::Value::Null));
             let Some(ReplyData::Restore(r)) = restore(name, &host).data else { panic!("{name}") };
             assert_eq!((r.task_id.as_str(), r.name.as_str()), (id.as_str(), "solo"));
         }
-        assert_eq!(host.rpc_calls.lock().unwrap()[0].1["taskId"], id);
+        assert_eq!(host.rpc_calls.lock().unwrap()[0].1, serde_json::json!({ "taskId": id, "skipSetup": true }));
 
         host.script_rpc("restore_task", Err("the branch is gone".into()));
         let err = restore("solo", &host).error.unwrap();
@@ -15937,7 +15868,7 @@ mod caged_tests {
             // forced by the dispatch
             mode: _, sandbox: _, yolo: _, cwd: _, parent_task: _, parent_tab: _, name_from_branch: _,
             // refused by the policy
-            from: _, agent_args: _, account: _, open: _, allow_paths: _,
+            from: _, agent_args: _, account: _, open: _,
         } = new_cmd("x") else { unreachable!() };
 
         let mut h = asking("fields", Some(AskAnswer { allow: true, rebaseline: false, setup_uncaged: false }));

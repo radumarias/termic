@@ -6,7 +6,7 @@
 // that keeps a Claude transcript in a config dir of its own, so the
 // conversation is read the way a real one is, without a model.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { dataDir } from "../../wdio.conf";
@@ -248,13 +248,31 @@ class Program {
     expect(await has('[data-testid="panel-chat-input"]')).toBe(false);
     await snap("panel-archived.png");
 
-    expect(cli("restore", coder)).toMatchObject({ task_id: coder, name: "e2e-panel-coder" });
+    const setSetupScript = (script: string) => browser.execute(async (s) => {
+      const t = window.__termic!;
+      const p = t.useApp.getState().projects.find((x: any) => x.name === "fixture-repo");
+      await t.ipc.projectUpdate({ ...p, setup_script: s });
+      await t.useApp.getState().loadAll();
+    }, script);
+    const ran = path.join(where, "setup-ran");
+    await setSetupScript("touch setup-ran");
+    try {
+      expect(cli("restore", coder)).toMatchObject({ task_id: coder, name: "e2e-panel-coder" });
+      await browser.waitUntil(() => existsSync(ran), { timeout: 15_000, timeoutMsg: "setup never ran" });
+      unlinkSync(ran);
+      cli("archive", coder, "--yes");
+      cli("restore", coder, "--no-setup");
+    } finally {
+      await setSetupScript("");
+    }
     expect(existsSync(where)).toBe(true);
     await waitVisible('[data-testid="panel-chat-input"]');
+    expect(cli("status", coder).task).toMatchObject({ tabs: [{ live: false }] });
     // Nobody else's task is on screen for it.
     expect(await browser.execute(() => window.__termic!.useApp.getState().activeTaskId)).toBe(lead);
     cli("send", coder, "--resume", "-p", "welcome back");
     await browser.waitUntil(() => browser.execute(() => (document.querySelector('[data-testid="panel-chat"]')?.textContent ?? "").includes("You said: welcome back")), { timeout: 30_000, timeoutMsg: "the restored agent never answered" });
+    expect(existsSync(ran)).toBe(false);
     await clickPresent('[data-testid="panel-chat-back"]');
   });
 

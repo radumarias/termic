@@ -582,12 +582,6 @@ pub enum Command {
         /// project's sandbox seeds (same fallback the GUI uses).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<String>,
-        /// v38: more of the disk for the task's sandbox, read and write, on
-        /// top of the global and project lists: absolute paths, or
-        /// `regex:<pattern>` as in Settings. Needs `sandbox`. Never from a
-        /// caged caller.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        allow_paths: Vec<String>,
         #[serde(default)]
         yolo: bool,
         /// Named agent account (GH #278) the task's agent runs on. Absent
@@ -892,6 +886,10 @@ pub enum Command {
         task: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
+        /// Don't run the project's setup script: the branch it would run on
+        /// is what the task's agent wrote.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_setup: bool,
     },
     /// Rename a task: the sidebar label ONLY. The branch and worktree
     /// directory keep their creation-time names (they are pushed /
@@ -3362,7 +3360,6 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: Some("enforce-fs".into()),
-                allow_paths: vec!["/Users/u/.cache".into()],
                 yolo: true,
                 account: Some("work".into()),
                 project: Some("web".into()),
@@ -3388,7 +3385,6 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: None,
-                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3415,7 +3411,6 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: None,
-                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3442,7 +3437,6 @@ mod tests {
                 from: Some("/tasks/web/poll-linear".into()),
                 resume: Some("018f2c1e-aaaa-bbbb-cccc-1234567890ab".into()),
                 sandbox: None,
-                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3549,7 +3543,7 @@ mod tests {
             Command::Quit { commit: true },
             Command::Archive { task: "fix-auth".into(), project: Some("web".into()) },
             Command::Stop { task: "fix-auth".into(), project: Some("web".into()) },
-            Command::Restore { task: "fix-auth".into(), project: Some("web".into()) },
+            Command::Restore { task: "fix-auth".into(), project: Some("web".into()), skip_setup: true },
             Command::Rename {
                 task: Some("fix-auth".into()),
                 project: Some("web".into()),

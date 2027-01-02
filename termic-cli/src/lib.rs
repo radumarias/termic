@@ -515,11 +515,6 @@ unknown project or agent, duplicate task), 3 agent stopped needing input, \
         /// its worktree instead. `monitor` reaches the CLI by contract.
         #[arg(long, value_parser = ["off", "monitor", "enforce", "enforce-fs"])]
         sandbox: Option<String>,
-        /// With --sandbox: also let the task read and write this path, on
-        /// top of the allowed paths in Settings. Absolute, or
-        /// `regex:<pattern>` on the whole path. Repeat for more.
-        #[arg(long = "allow-path", value_name = "PATH", requires = "sandbox", conflicts_with = "members")]
-        allow_paths: Vec<String>,
         /// Skip agent permission prompts (the agent's YOLO flag).
         #[arg(long)]
         yolo: bool,
@@ -1805,7 +1800,8 @@ task, 4 app not running, 5 CLI disabled, 6 refused, 8 connection lost."
 
     /// Take an archived task out of the archive, as History's Restore does.
     #[command(
-        after_help = "Makes the task's worktree again on its branch. Its session is kept, so \
+        after_help = "Makes the task's worktree again on its branch, and runs the \
+project's setup script there. Its session is kept, so \
 `termic send <task> --resume` goes on with the conversation. No agent starts by itself.
 
 Prints where the task is on stdout. With --output-format json, one object: \
@@ -1821,6 +1817,10 @@ branch or folder is taken), 4 app not running, 5 CLI disabled, 6 refused, \
         /// Project name, to disambiguate.
         #[arg(long)]
         project: Option<String>,
+        /// Don't run the project's setup script. It runs outside the task's
+        /// sandbox, on a branch the task's agent wrote.
+        #[arg(long)]
+        no_setup: bool,
     },
 
     /// Manage registered projects.
@@ -3086,8 +3086,9 @@ fn execute(cli: &Cli) -> Result<Output, CliError> {
             let data = client::request(&mut conn, proto::Command::Stop { task: task.clone(), project: project.clone() }, &token)?;
             render(&cli.cmd, format, data).map(Output::ok)
         }
-        Cmd::Restore { task, project } => {
-            let data = client::request(&mut conn, proto::Command::Restore { task: task.clone(), project: project.clone() }, &token)?;
+        Cmd::Restore { task, project, no_setup } => {
+            let restore = proto::Command::Restore { task: task.clone(), project: project.clone(), skip_setup: *no_setup };
+            let data = client::request(&mut conn, restore, &token)?;
             render(&cli.cmd, format, data).map(Output::ok)
         }
         Cmd::Pin { task, off, project } => {
@@ -3371,7 +3372,6 @@ fn execute_new(
         resume,
         members,
         sandbox,
-        allow_paths,
         yolo,
         account,
         project,
@@ -3419,7 +3419,6 @@ fn execute_new(
         from,
         resume: resume.clone(),
         sandbox: sandbox.clone(),
-        allow_paths: allow_paths.clone(),
         yolo: *yolo,
         account: account.clone(),
         project: project.clone(),
@@ -3464,7 +3463,6 @@ fn execute_review(
         from: None,
         resume: None,
         sandbox: sandbox.clone(),
-        allow_paths: Vec::new(),
         yolo: *yolo,
         account: None,
         project: project.clone(),
@@ -5021,17 +5019,6 @@ mod tests {
         .is_ok());
         // Sandbox values are validated at parse time.
         assert!(Cli::try_parse_from(["termic", "new", "x", "--sandbox", "jail"]).is_err());
-        // --allow-path repeats, widens a sandbox the same command asks for,
-        // and would be lost on a multi-repo create.
-        let cli = Cli::try_parse_from([
-            "termic", "new", "x", "--sandbox", "enforce-fs", "--allow-path", "/Users/u/.cache", "--allow-path", "regex:^/Users/u/x$",
-        ]).unwrap();
-        let Cmd::New { allow_paths, .. } = cli.cmd else { panic!() };
-        assert_eq!(allow_paths, ["/Users/u/.cache", "regex:^/Users/u/x$"]);
-        assert!(Cli::try_parse_from(["termic", "new", "x", "--allow-path", "/Users/u/.cache"]).is_err());
-        assert!(Cli::try_parse_from([
-            "termic", "new", "x", "--sandbox", "enforce", "--allow-path", "/Users/u/.cache", "--member", "api",
-        ]).is_err());
     }
 
     #[test]

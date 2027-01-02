@@ -250,7 +250,7 @@ export const taskImportWorktree = (
  *  run the project's archive script in the live checkout. */
 export const taskArchive  = (id: string, deleteBranch?: boolean, skipScripts?: boolean) =>
   invoke<void>("task_archive", { id, deleteBranch, skipScripts });
-export const taskRestore  = (id: string) => invoke<Task>("task_restore", { id });
+export const taskRestore  = (id: string, skipSetup?: boolean) => invoke<Task>("task_restore", { id, skipSetup });
 export const taskDelete   = (id: string) => invoke<void>("task_delete", { id });
 export const taskSetPinned = (id: string, pinned: boolean) => invoke<void>("task_set_pinned", { id, pinned });
 export const taskSetCli   = (id: string, cli: string) => invoke<Task>("task_set_cli", { id, cli });

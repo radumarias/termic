@@ -29,6 +29,11 @@ by default runs the setup of a task a caged agent created inside that
 task's cage (see "Caged agents creating tasks" below). Run and archive
 scripts, and setup for every task a person created, are unchanged.
 
+Restoring an archived task runs setup on the branch its agent wrote, so a
+program that restores caged tasks passes `termic restore --no-setup`, and the
+agent sets up inside its cage. "Files to copy" never go through a link in a
+worktree (`copy_into` in `lib.rs`), for the same reason.
+
 ## Modes (`SandboxMode`)
 
 Four states, set per-task at create + editable later. `Enforce` is the full cage and is intentionally never weakened.
@@ -1297,20 +1302,6 @@ cage is still the one the briefing prints: have it write a file inside
 its own worktree and read that from outside. If you need the prompt-back
 protocol, run the task in `Monitor` (which reaches the CLI by contract,
 see the gap above) or uncaged.
-
-## More allowed paths for one new task
-
-`termic new NAME --sandbox MODE --allow-path PATH` adds to the lists of Settings
-for this task only, so a program that starts several agents can give one of them
-more than the others. The entries are those of "Allowed paths": read and write,
-absolute or `regex:<pattern>`, with `$HOME` and `$WORKSPACE` filled in. They end
-up in the task's `sandbox_rw_paths`, where the Sandbox dialog shows them. The
-final denies (the data dir, the control socket, a blocked Keychain) still win.
-
-It needs `--sandbox`, because a path added to whatever the project happens to
-use could mean nothing. The server refuses a pattern that does not compile: in
-the rendered profile it would keep the agent from starting. A caged caller
-cannot use it (`cli_policy::child_for`), and MCP does not offer it.
 
 ## Caged agents creating tasks
 

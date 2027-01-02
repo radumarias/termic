@@ -15167,13 +15167,13 @@ async fn task_delete(state: State<'_, PtyManager>, id: String) -> Result<(), Str
 }
 
 #[tauri::command]
-async fn task_restore(app: AppHandle, id: String) -> Result<Task, String> {
-    tauri::async_runtime::spawn_blocking(move || task_restore_sync(app, id))
+async fn task_restore(app: AppHandle, id: String, skip_setup: Option<bool>) -> Result<Task, String> {
+    tauri::async_runtime::spawn_blocking(move || task_restore_sync(app, id, skip_setup.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }
 
-fn task_restore_sync(app: AppHandle, id: String) -> Result<Task, String> {
+fn task_restore_sync(app: AppHandle, id: String, skip_setup: bool) -> Result<Task, String> {
     let mut list = load_tasks_all();
     let idx = list.iter().position(|w| w.id == id).ok_or("task not found")?;
     if !list[idx].archived {
@@ -15424,6 +15424,9 @@ fn task_restore_sync(app: AppHandle, id: String) -> Result<Task, String> {
     }
 
     // Run setup script(s) fire-and-forget, same as creation.
+    if skip_setup {
+        return Ok(task);
+    }
     if !is_multi && task.composition.is_empty() {
         let (setup, _, _) = effective_scripts(&proj);
         if !setup.trim().is_empty() {
@@ -22212,6 +22215,10 @@ fn copy_file_or_dir_walk(src: &Path, dst: &Path, try_clone: bool) -> std::io::Re
         }
         return Ok(());
     }
+    // Writing goes through a link, out of the worktree.
+    if dst.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        fs_link::remove_link(dst)?;
+    }
     if ft.is_dir() {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {
@@ -22229,6 +22236,16 @@ fn copy_file_or_dir_walk(src: &Path, dst: &Path, try_clone: bool) -> std::io::Re
     }
     if let Some(parent) = dst.parent() { fs::create_dir_all(parent)?; }
     fs::copy(src, dst).map(|_| ())
+}
+
+/// Copies to `dst` in the worktree `root`, unless a folder on the way there is
+/// a link, which may lead out of it.
+fn copy_into(src: &Path, root: &Path, dst: &Path) {
+    if !customizations::is_ancestor_safe(root, dst) {
+        eprintln!("not copied, a link is in the way: {}", dst.display());
+        return;
+    }
+    let _ = copy_file_or_dir(src, dst);
 }
 
 fn copy_matching(repo: &Path, dst: &Path, pat: &str) {
@@ -22254,7 +22271,7 @@ fn copy_matching(repo: &Path, dst: &Path, pat: &str) {
         // Handles both files AND directories now — previously `fs::copy`
         // here silently no-op'd on dirs, which made `.venv` / `node_modules`
         // defaults a lie.
-        let _ = copy_file_or_dir(&pat_path, &rel_dst);
+        copy_into(&pat_path, dst, &rel_dst);
         return;
     }
     let pattern = match glob::Pattern::new(pat) {
@@ -22296,7 +22313,7 @@ fn copy_matching(repo: &Path, dst: &Path, pat: &str) {
                 Err(e) => { eprintln!("copy glob {}: {e}", src.display()); continue; }
             };
             if pattern.matches_path_with(rel, options) {
-                let _ = copy_file_or_dir(&src, &dst.join(rel));
+                copy_into(&src, dst, &dst.join(rel));
             } else if meta.file_type().is_dir()
                 && max_depth.is_none_or(|depth| rel.components().count() < depth)
             {
@@ -45158,6 +45175,47 @@ filename f.rs
         copy_matching(repo.path(), wt.path(), "secrets");
         assert_eq!(fs::read_to_string(wt.path().join("exact.env")).unwrap(), "EXACT");
         assert_eq!(fs::read_to_string(wt.path().join("secrets/nested/key.pem")).unwrap(), "KEY");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_matching_never_writes_through_a_link_in_the_worktree() {
+        // A restored task's branch was written by its agent, so a link in it
+        // may lead anywhere.
+        let repo = tempdir().unwrap();
+        fs::create_dir_all(repo.path().join("conf/deep")).unwrap();
+        for f in [".env", "conf/.env", "conf/deep/.env"] {
+            fs::write(repo.path().join(f), "SECRET=1").unwrap();
+        }
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("file"), "mine").unwrap();
+        fs::create_dir(outside.path().join("dir")).unwrap();
+        let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+        let untouched = || {
+            assert_eq!(fs::read_to_string(outside.path().join("file")).unwrap(), "mine");
+            assert_eq!(fs::read_dir(outside.path().join("dir")).unwrap().count(), 0);
+        };
+
+        // The file itself, and a folder inside a copied one: replaced.
+        for pats in [[".env", "conf"], [".env*", "con*"]] {
+            let wt = tempdir().unwrap();
+            link(outside.path().join("file"), wt.path().join(".env")).unwrap();
+            fs::create_dir(wt.path().join("conf")).unwrap();
+            link(outside.path().join("dir"), wt.path().join("conf/deep")).unwrap();
+            for pat in pats { copy_matching(repo.path(), wt.path(), pat); }
+            for f in [".env", "conf/.env", "conf/deep/.env"] {
+                assert_eq!(fs::read_to_string(wt.path().join(f)).unwrap(), "SECRET=1", "{f}");
+            }
+            untouched();
+        }
+
+        // A folder on the way to it: left alone, and nothing is copied.
+        for pat in ["conf/.env", "conf/deep", "**/.env"] {
+            let wt = tempdir().unwrap();
+            link(outside.path().join("dir"), wt.path().join("conf")).unwrap();
+            copy_matching(repo.path(), wt.path(), pat);
+            untouched();
+        }
     }
 
     #[cfg(unix)]
