@@ -317,7 +317,9 @@ export function App() {
   const sbCol = compact
     ? "56px"
     : `clamp(160px, ${sidebarWidth}px, 33vw)`;
-  const rpCol = `clamp(220px, ${rightPanelWidth}px, 35vw)`;
+  // The right panel may take all but the room a terminal needs: a panel's
+  // conversation or a diff can be what the person is reading.
+  const rpCol = `clamp(220px, ${rightPanelWidth}px, calc(100vw - ${sbCol} - 400px))`;
   const cols = showRP
     ? `${sbCol} 1fr ${rpCol}`
     : `${sbCol} 1fr`;

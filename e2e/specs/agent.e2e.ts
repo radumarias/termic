@@ -2245,10 +2245,8 @@ describe("agent notifications", () => {
 
       // Now take the room away. The footer IS the container the rule is
       // written against (`@container` sits on it), so its width is set
-      // directly rather than by dragging a column: neither the sidebar nor the
-      // right panel can squeeze this window's task pane below the threshold -
-      // the sidebar caps at 33vw and the right panel at 35vw - so a drag would
-      // assert nothing here. The rule itself is evaluated by the real engine
+      // directly rather than by dragging a column, which would depend on the
+      // size of the window. The rule itself is evaluated by the real engine
       // either way. The chip that survives is the one whose tab is on screen,
       // which is the task's own agent.
       await setFooterWidth("600px");

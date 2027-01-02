@@ -552,7 +552,7 @@ export function RightPanel() {
           const cur = asideRef.current?.getBoundingClientRect().width
             ?? useApp.getState().rightPanelWidth;
           // Drag-left grows the panel (dx negative), drag-right shrinks.
-          const next = Math.round(Math.max(220, Math.min(900, cur - dx)));
+          const next = Math.round(Math.max(220, cur - dx));
           useApp.getState().setRightPanelWidth(next);
         }}
       />

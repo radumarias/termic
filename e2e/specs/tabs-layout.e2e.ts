@@ -1674,6 +1674,31 @@ describe("layout", () => {
     }
     await archiveTask(taskId);
   });
+
+  it("lets the right panel take all but the room a terminal needs", async () => {
+    const taskId = await openTask("e2e-wide-panel");
+    await ensureActiveTask(taskId);
+    const handle = "[data-resize-handle='right-panel-width']";
+    await waitVisible(handle);
+    const before = await browser.execute(() => window.__termic!.useApp.getState().rightPanelWidth);
+    const sizes = () => browser.execute((sel) => {
+      const panel = document.querySelector(sel)!.closest("aside")!.getBoundingClientRect();
+      return { panel: Math.round(panel.width), main: Math.round(panel.left - document.querySelector("aside")!.getBoundingClientRect().right), window: innerWidth };
+    }, handle) as Promise<{ panel: number; main: number; window: number }>;
+    try {
+      await mouseDrag(handle, -2000);
+      await browser.waitUntil(async () => (await sizes()).main === 400, { timeout: 8_000, timeoutMsg: "the panel never took the room" });
+      const wide = await sizes();
+      expect(wide.panel).toBeGreaterThan(wide.window * 0.35);
+      await snap("right-panel-wide.png");
+      // The next drag starts from what is on screen.
+      await mouseDrag(handle, 60);
+      await browser.waitUntil(async () => (await sizes()).panel < wide.panel - 40, { timeout: 8_000, timeoutMsg: "it did not get narrower again" });
+    } finally {
+      await browser.execute((px) => window.__termic!.useApp.getState().setRightPanelWidth(px), before);
+      await archiveTask(taskId);
+    }
+  });
 });
 
 // P0: a split whose pane tabs don't come back must not restore as a blank
