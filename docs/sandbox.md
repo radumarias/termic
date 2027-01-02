@@ -31,8 +31,9 @@ scripts, and setup for every task a person created, are unchanged.
 
 Restoring an archived task runs setup on the branch its agent wrote, so a
 program that restores caged tasks passes `termic restore --no-setup`, and the
-agent sets up inside its cage. "Files to copy" never go through a link in a
-worktree (`copy_into` in `lib.rs`), for the same reason.
+agent sets up inside its cage. For the same reason, "Files to copy" never go
+through a link that leads out of a worktree on this computer (`copy_into` in
+`lib.rs`).
 
 ## Modes (`SandboxMode`)
 

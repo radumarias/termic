@@ -22238,11 +22238,14 @@ fn copy_file_or_dir_walk(src: &Path, dst: &Path, try_clone: bool) -> std::io::Re
     fs::copy(src, dst).map(|_| ())
 }
 
-/// Copies to `dst` in the worktree `root`, unless a folder on the way there is
-/// a link, which may lead out of it.
+/// Copies to `dst` in the worktree `root`, unless a link on the way there
+/// leads out of it.
 fn copy_into(src: &Path, root: &Path, dst: &Path) {
-    if !customizations::is_ancestor_safe(root, dst) {
-        eprintln!("not copied, a link is in the way: {}", dst.display());
+    // The first folder up that is there, or a link that leads nowhere.
+    let above = dst.ancestors().skip(1).find(|p| p.symlink_metadata().is_ok());
+    let inside = || dunce::canonicalize(above?).ok()?.starts_with(dunce::canonicalize(root).ok()?).then_some(());
+    if inside().is_none() {
+        eprintln!("not copied, a link leads out of the worktree: {}", dst.display());
         return;
     }
     let _ = copy_file_or_dir(src, dst);
@@ -22267,7 +22270,8 @@ fn copy_matching(repo: &Path, dst: &Path, pat: &str) {
     // Keep literal paths fast, especially large directories such as node_modules.
     let pat_path = repo.join(pat);
     if pat_path.exists() {
-        let rel_dst = dst.join(pat);
+        // Without a slash at the end, which would look through a link.
+        let rel_dst = dst.join(rel_pattern.components().collect::<PathBuf>());
         // Handles both files AND directories now — previously `fs::copy`
         // here silently no-op'd on dirs, which made `.venv` / `node_modules`
         // defaults a lie.
@@ -45197,7 +45201,7 @@ filename f.rs
         };
 
         // The file itself, and a folder inside a copied one: replaced.
-        for pats in [[".env", "conf"], [".env*", "con*"]] {
+        for pats in [[".env", "conf"], [".env*", "con*"], ["./.env", "conf/"]] {
             let wt = tempdir().unwrap();
             link(outside.path().join("file"), wt.path().join(".env")).unwrap();
             fs::create_dir(wt.path().join("conf")).unwrap();
@@ -45208,6 +45212,20 @@ filename f.rs
             }
             untouched();
         }
+
+        // With a slash at its end, the link itself.
+        let wt = tempdir().unwrap();
+        link(outside.path().join("dir"), wt.path().join("conf")).unwrap();
+        copy_matching(repo.path(), wt.path(), "conf/");
+        assert!(wt.path().join("conf/deep/.env").exists());
+        untouched();
+
+        // A folder that the repository links to another one of its own.
+        let wt = tempdir().unwrap();
+        fs::create_dir_all(wt.path().join("apps/conf")).unwrap();
+        link("apps/conf".into(), wt.path().join("conf")).unwrap();
+        copy_matching(repo.path(), wt.path(), "conf/.env");
+        assert_eq!(fs::read_to_string(wt.path().join("apps/conf/.env")).unwrap(), "SECRET=1");
 
         // A folder on the way to it: left alone, and nothing is copied.
         for pat in ["conf/.env", "conf/deep", "**/.env"] {
