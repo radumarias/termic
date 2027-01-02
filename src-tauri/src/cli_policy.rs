@@ -401,7 +401,7 @@ pub(crate) fn child_for(
     settings: &CagedSpawn,
     in_flight: &HashMap<String, u32>,
 ) -> Result<ForcedNew, Refusal> {
-    let Command::New { mode, from, agent_args, account, open, sandbox, members, .. } = cmd else {
+    let Command::New { mode, from, agent_args, account, open, sandbox, allow_paths, members, .. } = cmd else {
         return Err(Refusal::new(ErrorCode::Unsupported, "only `new` creates a task"));
     };
     let refuse = |m: String| Err(Refusal::new(ErrorCode::Unsupported, m));
@@ -448,6 +448,9 @@ pub(crate) fn child_for(
     }
     if account.is_some() {
         return refuse("a sandboxed agent cannot pick an agent account".into());
+    }
+    if !allow_paths.is_empty() {
+        return refuse("a sandboxed agent cannot widen a task's sandbox (--allow-path)".into());
     }
     if *open {
         return refuse("a sandboxed agent cannot raise the window (--open); the task shows in the sidebar".into());
@@ -708,6 +711,7 @@ mod tests {
             from: None,
             resume: None,
             sandbox: None,
+            allow_paths: vec![],
             yolo: false,
             account: None,
             project: None,
@@ -837,6 +841,7 @@ mod tests {
             ("agent arguments", with(|c| if let Command::New { agent_args, .. } = c { *agent_args = vec!["--x".into()] })),
             ("account", with(|c| if let Command::New { account, .. } = c { *account = Some("alice".into()) })),
             ("--open", with(|c| if let Command::New { open, .. } = c { *open = true })),
+            ("--allow-path", with(|c| if let Command::New { allow_paths, .. } = c { *allow_paths = vec!["/Users/u/.ssh".into()] })),
         ];
         for (needle, cmd) in cases {
             let e = run(&c, &cmd, &web, &[], &s).unwrap_err();

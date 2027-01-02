@@ -20,19 +20,20 @@ import { Button } from "@/components/ui/Button";
 /** How often the conversation is read again while it is on screen. */
 export const CHAT_REFRESH_MS = 1500;
 
-/** Do `read` now, and again a while after each time it is done. */
-function usePolled(read: () => Promise<unknown>) {
+/** Do `read` now, and again a while after each time it is done, or just once
+ *  when nothing can change any more. */
+function usePolled(read: () => Promise<unknown>, once: boolean) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     let left = false;
     const loop = async () => {
       // Closed to the menu bar, there is nobody to read it.
       if (!useUI.getState().windowless) await read();
-      if (!left) timer = setTimeout(loop, CHAT_REFRESH_MS);
+      if (!left && !once) timer = setTimeout(loop, CHAT_REFRESH_MS);
     };
     void loop();
     return () => { left = true; clearTimeout(timer); };
-  }, [read]);
+  }, [read, once]);
 }
 
 /** How long an answered question may stay on the agent's screen before it can
@@ -65,15 +66,17 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
   const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const archived = useApp(s => !!s.tasks.find(x => x.id === taskId)?.archived);
 
   /** What its screen asks right now. */
   const look = useCallback(async () => {
+    if (archived) return setQuestion(null), null;
     const q = await attentionQuestion(taskId).catch(() => null);
     setQuestion(old => sameJson(old, q) ? old : q);
     const last = usePanels.getState().answered[taskId];
     if (last && (last.id !== q?.id || Date.now() - last.at >= ANSWERED_MS)) setAnswered(taskId, null);
     return q;
-  }, [taskId]);
+  }, [taskId, archived]);
 
   const readTurns = useCallback(() => taskChat(taskId).then(
     next => { setTurns(old => sameJson(old, next) ? old : next); setProblem(""); },
@@ -82,8 +85,8 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
 
   // Apart: the turns of an agent on a slow server can take long to come, and
   // its question must not wait for them.
-  usePolled(readTurns);
-  usePolled(look);
+  usePolled(readTurns, archived);
+  usePolled(look, archived);
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -134,10 +137,10 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <span className="min-w-0 truncate font-medium">{label}</span>
-        <Button size="sm" variant="ghost" data-testid="panel-chat-terminal" className="ml-auto text-[12.5px]"
+        {!archived && <Button size="sm" variant="ghost" data-testid="panel-chat-terminal" className="ml-auto text-[12.5px]"
           onClick={() => useApp.getState().setActiveTask(taskId)}>
           <SquareTerminal className="h-4 w-4" /> {t("panel.terminal")}
-        </Button>
+        </Button>}
       </div>
       <div ref={scroller} data-selectable className="min-h-0 flex-1 overflow-auto px-3 py-3"
         onScroll={e => {
@@ -149,7 +152,9 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
           ? <div data-testid="panel-chat-problem" role="status" className="py-3 text-center text-[var(--color-fg-dim)]">{problem}</div>
           : turns?.length === 0 && <div data-testid="panel-chat-empty" className="py-6 text-center text-[var(--color-fg-dim)]">{t("panel.noChat")}</div>}
       </div>
-      <div className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
+      {archived
+        ? <div data-testid="panel-chat-archived" className="shrink-0 border-t border-[var(--color-border-soft)] px-3 py-2 text-[12.5px] text-[var(--color-fg-dim)]">{t("panel.archived")}</div>
+        : <div className="shrink-0 border-t border-[var(--color-border-soft)] p-2">
         {question && (
           <div data-testid="panel-chat-question" className="mb-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-2)] p-2.5">
             <div>{question.title}</div>
@@ -179,7 +184,7 @@ export default function PanelChat({ taskId, label, onBack }: { taskId: string; l
             className="min-w-0 flex-1 resize-none rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1.5 outline-none focus:border-[var(--color-accent-soft)]" />
           <Button size="sm" variant="primary" data-testid="panel-chat-send" disabled={busy} onClick={() => void send()}>{t("panel.send")}</Button>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

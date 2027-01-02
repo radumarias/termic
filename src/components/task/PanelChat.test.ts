@@ -92,6 +92,19 @@ describe("an agent's conversation", () => {
     expect(running.textContent).toContain("Running");
   });
 
+  it("is there to read once the task is archived, with nobody to write to", async () => {
+    useApp.setState({ tasks: [makeTask({ id: "coder", name: "coder-1", archived: true })] });
+    await mount();
+    expect(q("panel-turn")).toHaveLength(4);
+    expect(q("panel-chat-archived")[0].textContent).toContain("archived");
+    for (const gone of ["panel-chat-input", "panel-chat-send", "panel-chat-terminal"]) expect(q(gone), gone).toHaveLength(0);
+    // What was said does not change any more, and its screen asks nothing.
+    const reads = ipc.taskChat.mock.calls.length;
+    await tick(CHAT_REFRESH_MS * 5);
+    expect(ipc.taskChat).toHaveBeenCalledTimes(reads);
+    expect(ipc.attentionQuestion).not.toHaveBeenCalled();
+  });
+
   it("shows what the person typed and the agent has not read yet as theirs", async () => {
     ipc.taskChat.mockResolvedValue([...TURNS, { role: "queued", text: "use the **old** API" }]);
     await mount();

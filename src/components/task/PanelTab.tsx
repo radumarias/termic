@@ -120,13 +120,16 @@ function Item({ item, sent, connected, onPress, onOpen }: {
 function TaskRow({ entry, onOpen }: { entry: PanelTask; onOpen: (task: string) => void }) {
   const { t } = useTranslation("task");
   const id = entry.task ?? "";
-  const known = useApp(s => !!id && s.tasks.some(x => x.id === id && !x.archived));
+  const task = useApp(s => id ? s.tasks.find(x => x.id === id) : undefined);
+  // An archived one can still be read.
+  const known = !!task;
+  const live = known && !task.archived;
   const settledHighlight = usePrefs(s => s.settledHighlight);
   const workingIndicator = usePrefs(s => s.workingIndicator);
   const attentionIndicator = usePrefs(s => s.attentionIndicator);
   const prefs = { settledHighlight, workingIndicator, attentionIndicator };
-  const badge = useApp(selectStatusRowBadge(known ? id : "", prefs));
-  const delegated = useApp(selectStatusRowDelegated(known ? id : "", prefs));
+  const badge = useApp(selectStatusRowBadge(live ? id : "", prefs));
+  const delegated = useApp(selectStatusRowDelegated(live ? id : "", prefs));
   const tip = entry.locked ? t("panel.locked") : known ? t("panel.openChat") : t("panel.noTask");
   return (
     <button type="button" data-testid="panel-task" disabled={!known || entry.locked} title={tip} onClick={() => onOpen(id)}

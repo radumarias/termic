@@ -1223,6 +1223,40 @@ describe("termic new --base resolves or refuses (GH report, 1.3.2)", () => {
         .find((p: any) => p.name === "fixture-repo") as any).root_path);
   });
 
+  it("project defaults says what the New Task dialog would start with", async () => {
+    const at = async () => (await rpc({ cmd: "project_defaults", project: "fixture-repo" })).data;
+    expect(await at()).toMatchObject({ project: "fixture-repo", sandbox: "off", yolo: false });
+    await browser.execute(() => window.__termic!.usePrefs.getState().setDefaultYolo(true));
+    expect(await at()).toMatchObject({ sandbox: "off", yolo: true });
+    await browser.execute(() => window.__termic!.usePrefs.getState().setDefaultYolo(false));
+  });
+
+  it("gives a new task's sandbox the paths it was asked for, and no other task", async () => {
+    const asked = ["/Users/u/.cache/asked", "regex:^$HOME/[.]asked$"];
+    const ids: string[] = [];
+    const paths = async (name: string, how: object) => {
+      const r = await rpc({ cmd: "new", name, agent: "fakeagent", project: "fixture-repo", sandbox: "enforce-fs", ...how });
+      expect(r.ok).toBe(true);
+      ids.push(r.data.task.id);
+      return await browser.execute(async (id) =>
+        ((await window.__termic!.invoke("tasks_list")) as any[]).find(t => t.id === id).sandbox_rw_paths, r.data.task.id) as string[];
+    };
+    try {
+      for (const mode of ["worktree", "main"]) {
+        const plain = await paths(`allow-none-${mode}`, { mode });
+        expect(plain).not.toContain(asked[0]);
+        expect(await paths(`allow-two-${mode}`, { mode, allow_paths: asked })).toEqual([...plain, ...asked]);
+      }
+      const refused = await rpc({
+        cmd: "new", name: "allow-uncaged", mode: "worktree", agent: "fakeagent", project: "fixture-repo", allow_paths: asked,
+      });
+      expect(refused.ok).toBe(false);
+      expect(String(refused.error?.message)).toContain("--sandbox");
+    } finally {
+      for (const id of ids) await archiveTask(id);
+    }
+  });
+
   it("refuses an unresolvable base, and creates nothing", async () => {
     const before = gitIn(fixture, "rev-parse HEAD");
     const r = await rpc({

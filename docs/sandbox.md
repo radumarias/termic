@@ -47,7 +47,7 @@ Four states, set per-task at create + editable later. `Enforce` is the full cage
 ## Key behaviors
 
 - **Pinning**: `Task.sandbox_enabled` captured at create time. Edit later via `task_set_sandbox`, which persists AND SIGKILLs every live PTY (otherwise the running process holds the old profile). `TaskSandboxDialog` warns before save.
-- **YOLO interaction**: spawn passes `yolo_args` when `isTaskCaged(task) || task.yolo` (`TerminalPane.tsx`), so a caged task (Enforce, EnforceFs, Docker) always gets them and the seatbelt is the real boundary. `Task.yolo` is per task (the global toolbar toggle was removed in 76953ad); the sidebar row shows a red `Zap` for YOLO without a cage. **Default for new tasks**: Settings → Sandbox "Start new tasks in YOLO" (`prefs.defaultYolo`), overridable per project (`Project.default_yolo`, personal only, never `.termic.yaml`). It only SEEDS `Task.yolo` at create, through `projectYoloDefault` + `yoloForCreate` (`src/lib/projectSandboxDefault.ts`): the New Task dialog shows it as a checkbox before Create (unticked, with the reason, when the first message came from a deep link or an issue, since someone else wrote it), the Race dialog seeds its own, and the sidebar + menu applies it with a `quick-create-yolo-note` saying so. It never reaches the CLI or MCP: `termic new` still needs an explicit `--yolo`, because an agent asking to run `termic new x` would otherwise spawn an agent that approves everything behind an approval prompt that looks harmless (see "Settled" below). For codex and muse the flag also turns off the agent's OWN sandbox, not just its prompts.
+- **YOLO interaction**: spawn passes `yolo_args` when `isTaskCaged(task) || task.yolo` (`TerminalPane.tsx`), so a caged task (Enforce, EnforceFs, Docker) always gets them and the seatbelt is the real boundary. `Task.yolo` is per task (the global toolbar toggle was removed in 76953ad); the sidebar row shows a red `Zap` for YOLO without a cage. **Default for new tasks**: Settings → Sandbox "Start new tasks in YOLO" (`prefs.defaultYolo`), overridable per project (`Project.default_yolo`, personal only, never `.termic.yaml`). It only SEEDS `Task.yolo` at create, through `projectYoloDefault` + `yoloForCreate` (`src/lib/projectSandboxDefault.ts`): the New Task dialog shows it as a checkbox before Create (unticked, with the reason, when the first message came from a deep link or an issue, since someone else wrote it), the Race dialog seeds its own, and the sidebar + menu applies it with a `quick-create-yolo-note` saying so. It never reaches the CLI or MCP by itself (`termic project defaults <project>` says what it is, for a program that should follow it): `termic new` still needs an explicit `--yolo`, because an agent asking to run `termic new x` would otherwise spawn an agent that approves everything behind an approval prompt that looks harmless (see "Settled" below). For codex and muse the flag also turns off the agent's OWN sandbox, not just its prompts.
 - **Muse Code brings its own seatbelt, and the two never nest.** Muse wraps its shell tool with `/usr/bin/sandbox-exec` itself (confirmed in the 1.0.2 binary: `macos_seatbelt`, `command wrapped with fixed macOS sandbox-exec path`) and turns it on by default, alongside its own tool-approval prompt. That would be a sandbox inside a sandbox except for the YOLO rule above: `isTaskCaged(task) || task.yolo` means a caged muse task ALWAYS gets `--yolo`, whose own description is "disable approval and sandboxing and trust this workspace for this run". So a caged task runs muse's cage off and termic's on, and an uncaged task runs muse's own, unnested. Neither combination stacks two profiles. If a future muse build stops accepting `--yolo`, this is the assumption that breaks, and the symptom would be muse's shell tool failing rather than anything termic reports.
 - **Scheduled runs inherit their parent's cage** (GH #300): a run is created with the parent task's Seatbelt mode and allow-lists, explicitly, through `runSpecFromParent` (docs/data-model.md, "Recurring schedules"); nothing else inherits a sandbox. A run writes its report into `<project>/.termic/schedules/<slug>/`, inside the main checkout that is the run's task dir, so the write is allowed in every Seatbelt mode. Docker is refused: a schedule cannot be created on a Docker task, and a parent switched to Docker afterwards gets a failed slot, never a run on the host.
 - **Default sets** baked into Rust (`builtin_rw_paths`/`builtin_deny_paths`, per-CLI `render_filter` in `sandbox.rs`). Project `sandbox_*` fields are extras only, seeded at task creation.
@@ -1297,6 +1297,20 @@ cage is still the one the briefing prints: have it write a file inside
 its own worktree and read that from outside. If you need the prompt-back
 protocol, run the task in `Monitor` (which reaches the CLI by contract,
 see the gap above) or uncaged.
+
+## More allowed paths for one new task
+
+`termic new NAME --sandbox MODE --allow-path PATH` adds to the lists of Settings
+for this task only, so a program that starts several agents can give one of them
+more than the others. The entries are those of "Allowed paths": read and write,
+absolute or `regex:<pattern>`, with `$HOME` and `$WORKSPACE` filled in. They end
+up in the task's `sandbox_rw_paths`, where the Sandbox dialog shows them. The
+final denies (the data dir, the control socket, a blocked Keychain) still win.
+
+It needs `--sandbox`, because a path added to whatever the project happens to
+use could mean nothing. The server refuses a pattern that does not compile: in
+the rendered profile it would keep the agent from starting. A caged caller
+cannot use it (`cli_policy::child_for`), and MCP does not offer it.
 
 ## Caged agents creating tasks
 

@@ -582,6 +582,12 @@ pub enum Command {
         /// project's sandbox seeds (same fallback the GUI uses).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sandbox: Option<String>,
+        /// v38: more of the disk for the task's sandbox, read and write, on
+        /// top of the global and project lists: absolute paths, or
+        /// `regex:<pattern>` as in Settings. Needs `sandbox`. Never from a
+        /// caged caller.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_paths: Vec<String>,
         #[serde(default)]
         yolo: bool,
         /// Named agent account (GH #278) the task's agent runs on. Absent
@@ -879,6 +885,14 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
     },
+    /// v38: take a task out of the archive (History's Restore): its worktree
+    /// is made again on its branch, and its session is there to resume. No
+    /// agent starts. Only an archived task is found.
+    Restore {
+        task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+    },
     /// Rename a task: the sidebar label ONLY. The branch and worktree
     /// directory keep their creation-time names (they are pushed /
     /// referenced by live PTY cwds; moving them is not this verb's job).
@@ -1090,6 +1104,11 @@ pub enum Command {
     },
     /// Registered projects with live-task counts.
     ProjectList,
+    /// v38: what a new task of this project (name or id) starts with in the
+    /// New Task dialog. `new` applies none of it by itself to an agent's
+    /// permissions, so a program that wants what the person set asks here
+    /// and then says so.
+    ProjectDefaults { project: String },
     /// Unregister a project. Archives and deletes ALL its tasks; the
     /// CLI confirms before sending.
     ProjectRemove { name: String },
@@ -1501,6 +1520,7 @@ pub enum ReplyData {
     Quit(QuitData),
     Archive(ArchiveData),
     Stop(StopData),
+    Restore(RestoreData),
     Rename(RenameData),
     Pin(PinData),
     /// `move` (v30).
@@ -1512,6 +1532,7 @@ pub enum ReplyData {
     ProjectAdd(ProjectAddData),
     Exec(ExecData),
     ProjectRemove(ProjectRemoveData),
+    ProjectDefaults(ProjectDefaultsData),
     Send(SendData),
     Apply(ApplyData),
     Diff(DiffData),
@@ -2089,6 +2110,15 @@ pub struct StopData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RestoreData {
+    pub task_id: String,
+    pub name: String,
+    pub project: String,
+    /// Where its worktree is again.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RenameData {
     /// The task AFTER the rename, re-read from disk (name is the new one).
     pub task: TaskSummary,
@@ -2280,6 +2310,17 @@ pub struct ProjectListData {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProjectAddData {
     pub project: ProjectInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectDefaultsData {
+    pub project: String,
+    /// "off" | "monitor" | "enforce" | "enforce-fs" | "docker": the
+    /// project's own, else the app-wide one.
+    pub sandbox: String,
+    /// Whether its agent skips permission prompts. Always false in a
+    /// sandbox, where Termic decides that by itself.
+    pub yolo: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3321,6 +3362,7 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: Some("enforce-fs".into()),
+                allow_paths: vec!["/Users/u/.cache".into()],
                 yolo: true,
                 account: Some("work".into()),
                 project: Some("web".into()),
@@ -3346,6 +3388,7 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: None,
+                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3372,6 +3415,7 @@ mod tests {
                 from: None,
                 resume: None,
                 sandbox: None,
+                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3398,6 +3442,7 @@ mod tests {
                 from: Some("/tasks/web/poll-linear".into()),
                 resume: Some("018f2c1e-aaaa-bbbb-cccc-1234567890ab".into()),
                 sandbox: None,
+                allow_paths: Vec::new(),
                 yolo: false,
                 account: None,
                 project: None,
@@ -3504,6 +3549,7 @@ mod tests {
             Command::Quit { commit: true },
             Command::Archive { task: "fix-auth".into(), project: Some("web".into()) },
             Command::Stop { task: "fix-auth".into(), project: Some("web".into()) },
+            Command::Restore { task: "fix-auth".into(), project: Some("web".into()) },
             Command::Rename {
                 task: Some("fix-auth".into()),
                 project: Some("web".into()),
@@ -3549,6 +3595,7 @@ mod tests {
             Command::ProjectAdd { path: "/notes/plain".into(), non_git: true, clone: None },
             Command::ProjectList,
             Command::ProjectRemove { name: "web".into() },
+            Command::ProjectDefaults { project: "web".into() },
             Command::PeerList,
             Command::PeerPair { target: "192.168.1.20:23620".into(), code: Some("4821".into()) },
             Command::PeerPair { target: "laptop".into(), code: None },

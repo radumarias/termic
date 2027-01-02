@@ -395,6 +395,7 @@ export default {
     noTask: "没有可打开的对话",
     back: "返回列表",
     terminal: "打开终端",
+    archived: "此任务已归档，对话仅供查看。",
     running: "运行中",
     unread: "尚未读取",
     noChat: "还没有对话",

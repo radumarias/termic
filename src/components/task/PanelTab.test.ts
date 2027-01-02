@@ -169,6 +169,15 @@ describe("the panel tab", () => {
     expect(q("panel-section")).toHaveLength(2);
   });
 
+  it("opens the conversation of a task that is archived, which has no mark", async () => {
+    useApp.setState(s => ({ tasks: s.tasks.map(x => x.id === "coder" ? { ...x, archived: true } : x) }));
+    await show(view());
+    expect(q("panel-task")[0].disabled).toBe(false);
+    expect(q("panel-task-badge")).toHaveLength(0);
+    await act(async () => q("panel-task")[0].click());
+    await vi.waitFor(() => expect(q("chat")).toHaveLength(1));
+  });
+
   it("closes a conversation the program locks", async () => {
     await show(view());
     await act(async () => q("panel-task")[0].click());

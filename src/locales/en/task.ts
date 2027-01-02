@@ -403,6 +403,7 @@ export default {
     noTask: "There is no conversation to open",
     back: "Back to the list",
     terminal: "Open terminal",
+    archived: "This task is archived. Its conversation is here to read.",
     running: "Running",
     unread: "Not read yet",
     noChat: "No conversation yet",

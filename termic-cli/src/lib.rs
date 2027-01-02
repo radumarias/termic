@@ -515,6 +515,11 @@ unknown project or agent, duplicate task), 3 agent stopped needing input, \
         /// its worktree instead. `monitor` reaches the CLI by contract.
         #[arg(long, value_parser = ["off", "monitor", "enforce", "enforce-fs"])]
         sandbox: Option<String>,
+        /// With --sandbox: also let the task read and write this path, on
+        /// top of the allowed paths in Settings. Absolute, or
+        /// `regex:<pattern>` on the whole path. Repeat for more.
+        #[arg(long = "allow-path", value_name = "PATH", requires = "sandbox", conflicts_with = "members")]
+        allow_paths: Vec<String>,
         /// Skip agent permission prompts (the agent's YOLO flag).
         #[arg(long)]
         yolo: bool,
@@ -1798,6 +1803,26 @@ task, 4 app not running, 5 CLI disabled, 6 refused, 8 connection lost."
         project: Option<String>,
     },
 
+    /// Take an archived task out of the archive, as History's Restore does.
+    #[command(
+        after_help = "Makes the task's worktree again on its branch. Its session is kept, so \
+`termic send <task> --resume` goes on with the conversation. No agent starts by itself.
+
+Prints where the task is on stdout. With --output-format json, one object: \
+{\"task_id\", \"name\", \"project\", \"path\"}.
+
+Exit codes: 0 restored, 1 error (no such archived task, an ambiguous name, its \
+branch or folder is taken), 4 app not running, 5 CLI disabled, 6 refused, \
+8 connection lost."
+    )]
+    Restore {
+        /// Task name, or task id when several archived ones share a name.
+        task: String,
+        /// Project name, to disambiguate.
+        #[arg(long)]
+        project: Option<String>,
+    },
+
     /// Manage registered projects.
     #[command(subcommand)]
     Project(ProjectCmd),
@@ -2144,6 +2169,22 @@ Exit codes: 0 success, 1 error, 4 app not running, 5 CLI disabled, \
 6 refused, 8 connection lost."
     )]
     List,
+    /// What a new task of a project starts with: its sandbox, and YOLO.
+    #[command(
+        after_help = "The project's own defaults, else the app-wide ones (Settings, Sandbox), \
+as the New Task dialog shows them. `termic new` never turns YOLO on by itself, so a \
+script that should follow the setting reads it here and passes --sandbox and --yolo.
+
+With --output-format json, one object: {\"project\", \"sandbox\", \"yolo\"}, where sandbox is \
+off, monitor, enforce, enforce-fs or docker.
+
+Exit codes: 0 success, 1 error (unknown project), 4 app not running, \
+5 CLI disabled, 6 refused, 8 connection lost."
+    )]
+    Defaults {
+        /// Project name or id.
+        project: String,
+    },
     /// Unregister a project and archive ALL its tasks.
     #[command(
         after_help = "Destructive: every task of the project is archived and its worktree \
@@ -3045,6 +3086,10 @@ fn execute(cli: &Cli) -> Result<Output, CliError> {
             let data = client::request(&mut conn, proto::Command::Stop { task: task.clone(), project: project.clone() }, &token)?;
             render(&cli.cmd, format, data).map(Output::ok)
         }
+        Cmd::Restore { task, project } => {
+            let data = client::request(&mut conn, proto::Command::Restore { task: task.clone(), project: project.clone() }, &token)?;
+            render(&cli.cmd, format, data).map(Output::ok)
+        }
         Cmd::Pin { task, off, project } => {
             let target = task.clone().or_else(|| own_env("TERMIC_TASK_ID"));
             let data = client::request(
@@ -3326,6 +3371,7 @@ fn execute_new(
         resume,
         members,
         sandbox,
+        allow_paths,
         yolo,
         account,
         project,
@@ -3373,6 +3419,7 @@ fn execute_new(
         from,
         resume: resume.clone(),
         sandbox: sandbox.clone(),
+        allow_paths: allow_paths.clone(),
         yolo: *yolo,
         account: account.clone(),
         project: project.clone(),
@@ -3417,6 +3464,7 @@ fn execute_review(
         from: None,
         resume: None,
         sandbox: sandbox.clone(),
+        allow_paths: Vec::new(),
         yolo: *yolo,
         account: None,
         project: project.clone(),
@@ -4108,6 +4156,14 @@ fn execute_project(
             };
             Ok(Output::ok(final_stdout(format, &output::project_list_text(&l.projects), &l)))
         }
+        ProjectCmd::Defaults { project } => {
+            let data = client::request(conn, proto::Command::ProjectDefaults { project: project.clone() }, token)?;
+            let proto::ReplyData::ProjectDefaults(d) = data else {
+                return Err(CliError::new(exit_code::ERROR, "unexpected reply to project defaults"));
+            };
+            let text = format!("sandbox: {}\nyolo: {}", d.sandbox, if d.yolo { "on" } else { "off" });
+            Ok(Output::ok(final_stdout(format, &text, &d)))
+        }
         ProjectCmd::Add { path, non_git, clone } => {
             // Canonicalize CLIENT-side: the server must never resolve a
             // relative path against ITS cwd. Under --peer the path names a
@@ -4783,6 +4839,11 @@ pub fn render(cmd: &Cmd, format: OutputFormat, data: proto::ReplyData) -> Result
             OutputFormat::Text => format!("stopped {}/{} ({} agent{} ended)", st.project, st.name, st.stopped_agents, if st.stopped_agents == 1 { "" } else { "s" }),
         }),
         (Cmd::Stop { .. }, _) => Err(unexpected("stop")),
+        (Cmd::Restore { .. }, proto::ReplyData::Restore(r)) => Ok(match format {
+            OutputFormat::Json | OutputFormat::StreamJson => output::json(&r),
+            OutputFormat::Text => format!("restored {}/{} in {}", r.project, r.name, r.path),
+        }),
+        (Cmd::Restore { .. }, _) => Err(unexpected("restore")),
         (Cmd::Pin { .. }, proto::ReplyData::Pin(p)) => Ok(match format {
             OutputFormat::Json | OutputFormat::StreamJson => output::json(&p),
             OutputFormat::Text => format!("{} {}/{}", if p.pinned { "pinned" } else { "unpinned" }, p.task.project, p.task.name),
@@ -4960,6 +5021,17 @@ mod tests {
         .is_ok());
         // Sandbox values are validated at parse time.
         assert!(Cli::try_parse_from(["termic", "new", "x", "--sandbox", "jail"]).is_err());
+        // --allow-path repeats, widens a sandbox the same command asks for,
+        // and would be lost on a multi-repo create.
+        let cli = Cli::try_parse_from([
+            "termic", "new", "x", "--sandbox", "enforce-fs", "--allow-path", "/Users/u/.cache", "--allow-path", "regex:^/Users/u/x$",
+        ]).unwrap();
+        let Cmd::New { allow_paths, .. } = cli.cmd else { panic!() };
+        assert_eq!(allow_paths, ["/Users/u/.cache", "regex:^/Users/u/x$"]);
+        assert!(Cli::try_parse_from(["termic", "new", "x", "--allow-path", "/Users/u/.cache"]).is_err());
+        assert!(Cli::try_parse_from([
+            "termic", "new", "x", "--sandbox", "enforce", "--allow-path", "/Users/u/.cache", "--member", "api",
+        ]).is_err());
     }
 
     #[test]

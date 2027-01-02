@@ -1240,6 +1240,7 @@ pub(crate) fn dispatch_authenticated(
             handle_archive(&req.id, host, task, project.as_deref())
         }
         Command::Stop { task, project } => handle_stop(&req.id, host, task, project.as_deref()),
+        Command::Restore { task, project } => handle_restore(&req.id, host, task, project.as_deref()),
         Command::Rename { task, project, name, cwd } => {
             handle_rename(&req.id, host, task.as_deref(), project.as_deref(), cwd.as_deref(), name)
         }
@@ -1304,6 +1305,7 @@ pub(crate) fn dispatch_authenticated(
             handle_project_add(&req.id, host, path, *non_git)
         }
         Command::ProjectList => handle_project_list(&req.id, host),
+        Command::ProjectDefaults { project } => handle_project_defaults(&req.id, host, project),
         Command::ProjectRemove { name } => handle_project_remove(&req.id, host, name),
         // termic-server only: an agent or a paired machine never runs
         // arbitrary commands on this machine through the CLI.
@@ -2422,6 +2424,36 @@ impl CagedNew<'_> {
     }
 }
 
+/// Why `new --allow-path` cannot take these, or None. A bad pattern has to fail
+/// here: in the rendered profile it would keep the agent from starting.
+fn allow_paths_error(paths: &[String], sandbox: Option<&str>, multi: bool) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    if matches!(sandbox, None | Some("off")) {
+        return Some("--allow-path widens the task's sandbox, so it needs --sandbox (monitor, enforce or enforce-fs)".into());
+    }
+    if multi {
+        return Some("--allow-path cannot combine with --member".into());
+    }
+    paths.iter().find_map(|p| {
+        let p = p.trim();
+        let wrong = if p.chars().any(char::is_control) {
+            "it holds a line break or another control character"
+        } else if let Some(pattern) = p.strip_prefix("regex:") {
+            match regex::Regex::new(&pattern.replace("$HOME", "/h").replace("$WORKSPACE", "/w")) {
+                Ok(_) if !pattern.trim().is_empty() => return None,
+                _ => "its pattern is not valid",
+            }
+        } else if p.starts_with(['/', '~']) || p.starts_with("$HOME") {
+            return None;
+        } else {
+            "it needs to be an absolute path, or regex:<pattern>"
+        };
+        Some(format!("cannot allow the path \"{}\": {wrong}", p.escape_debug()))
+    })
+}
+
 fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, caged: Option<&CagedNew>) -> Reply {
     let Command::New {
         name,
@@ -2435,6 +2467,7 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
         from,
         resume,
         sandbox,
+        allow_paths,
         yolo,
         account,
         project,
@@ -2467,6 +2500,9 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
                 format!("unknown sandbox mode \"{s}\" (off, monitor, enforce or enforce-fs)"),
             );
         }
+    }
+    if let Some(e) = allow_paths_error(allow_paths, sandbox.as_deref(), !members.is_empty()) {
+        return fail(ErrorCode::BadRequest, e);
     }
     // Import shape (GH #169): the clap layer already forbids this
     // combination, but the wire is a public surface of its own.
@@ -2816,6 +2852,7 @@ fn handle_new_as(req: &Request, host: &dyn CliHost, sink: &mut dyn EventSink, ca
         "from": from,
         "resume": resume,
         "sandbox": sandbox,
+        "allowPaths": allow_paths,
         "yolo": yolo,
         // Names may hold spaces and mixed case ("Client A"); the store is
         // keyed by the Settings spelling, so send that one.
@@ -4066,7 +4103,11 @@ pub(crate) fn transcript_turns_in(
     task: &str,
     tab: Option<&str>,
 ) -> Result<(String, Vec<termic_remote::wire::Turn>), String> {
-    let mut t = resolve_by_name(projects, tasks, task, None).map_err(|e| e.message)?.clone();
+    // An archived task's conversation is still there to read, by its id.
+    let mut t = match tasks.iter().find(|t| t.archived && t.id == task) {
+        Some(t) => t.clone(),
+        None => resolve_by_name(projects, tasks, task, None).map_err(|e| e.message)?.clone(),
+    };
     if let Some(tab) = tab {
         t = as_tab(t, tab)?;
     }
@@ -5345,6 +5386,36 @@ fn handle_stop(id: &str, host: &dyn CliHost, task: &str, project: Option<&str>) 
     Reply::ok(id, ReplyData::Stop(proto::StopData { task_id: t.id, name: t.name, project: project_name, stopped_agents: stopped }))
 }
 
+// ───────────────────────────── restore ───────────────────────────────
+
+/// Take a task out of the archive. The names of archived tasks are free to
+/// use again, so several can share one: then only an id says which.
+fn handle_restore(id: &str, host: &dyn CliHost, task: &str, project: Option<&str>) -> Reply {
+    let (projects, tasks) = host.projects_tasks();
+    let mut found: Vec<&Task> = tasks.iter().filter(|t| t.archived && t.id == task).collect();
+    if found.is_empty() {
+        let scope = project.map(|p| find_project(&projects, p).map(|p| p.id.as_str()));
+        found = tasks
+            .iter()
+            .filter(|t| t.archived && t.name.eq_ignore_ascii_case(task))
+            .filter(|t| scope.is_none_or(|p| p == Some(t.project_id.as_str())))
+            .collect();
+    }
+    let t = match found[..] {
+        [t] => t.clone(),
+        [] => return Reply::err(id, ErrorCode::NotFound, format!("no archived task \"{task}\"")),
+        _ => {
+            let ids: Vec<&str> = found.iter().map(|t| t.id.as_str()).collect();
+            return Reply::err(id, ErrorCode::Ambiguous, format!("several archived tasks are called \"{task}\"; name one by id: {}", ids.join(", ")));
+        }
+    };
+    if let Err(e) = host.rpc("restore_task", serde_json::json!({ "taskId": t.id }), ARCHIVE_TIMEOUT) {
+        return Reply::err(id, ErrorCode::Internal, format!("restore failed ({e})"));
+    }
+    let project = projects.iter().find(|p| p.id == t.project_id).map(|p| p.name.clone()).unwrap_or_else(|| t.project_id.clone());
+    Reply::ok(id, ReplyData::Restore(proto::RestoreData { task_id: t.id, name: t.name, project, path: t.path }))
+}
+
 // ───────────────────────────── rename ────────────────────────────────
 
 /// Rename a task's display label. The branch and worktree directory are
@@ -5818,6 +5889,22 @@ fn handle_project_list(id: &str, host: &dyn CliHost) -> Reply {
     projects.sort_by(|a, b| a.name.cmp(&b.name));
     let projects = projects.iter().map(|p| project_info(p, &tasks)).collect();
     Reply::ok(id, ReplyData::ProjectList(proto::ProjectListData { projects }))
+}
+
+/// The webview answers, because the app-wide defaults live there.
+fn handle_project_defaults(id: &str, host: &dyn CliHost, project: &str) -> Reply {
+    let (projects, _) = host.projects_tasks();
+    let Some(p) = find_project(&projects, project) else {
+        return Reply::err(id, ErrorCode::NotFound, format!("no project named \"{project}\""));
+    };
+    let answer = host.rpc("project_defaults", serde_json::json!({ "projectId": p.id }), PROJECT_RPC_TIMEOUT);
+    match answer.map(|a| (a["sandbox"].as_str().map(str::to_string), a["yolo"].as_bool())) {
+        Ok((Some(sandbox), Some(yolo))) => {
+            Reply::ok(id, ReplyData::ProjectDefaults(proto::ProjectDefaultsData { project: p.name.clone(), sandbox, yolo }))
+        }
+        Ok(_) => Reply::err(id, ErrorCode::Internal, "the app gave no defaults"),
+        Err(e) => Reply::err(id, ErrorCode::Internal, format!("could not read the defaults ({e})")),
+    }
 }
 
 fn handle_project_add(id: &str, host: &dyn CliHost, path: &str, non_git: bool) -> Reply {
@@ -9348,6 +9435,7 @@ mod tests {
             from: None,
             resume: None,
             sandbox: None,
+            allow_paths: Vec::new(),
             yolo: false,
             account: None,
             project: project.map(str::to_string),
@@ -9521,6 +9609,39 @@ mod tests {
         }
         let err = handle(&req(cmd, Some("tok")), &host).error.unwrap();
         assert_eq!(err.code, ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn new_passes_allowed_paths_on_and_refuses_ones_that_cannot_work() {
+        let with = |mode: Option<&str>, paths: &[&str]| {
+            let mut cmd = new_cmd("shiny", Some("web"));
+            if let Command::New { sandbox, allow_paths, .. } = &mut cmd {
+                *sandbox = mode.map(str::to_string);
+                *allow_paths = paths.iter().map(|p| p.to_string()).collect();
+            }
+            cmd
+        };
+        let host = StubHost::default();
+        host.script_rpc("new_task", Ok(serde_json::json!({ "taskId": "nw1", "spawned": true })));
+        handle(&req(with(Some("enforce-fs"), &["/Users/u/.cache", "regex:^$HOME/\\.x$"]), Some("tok")), &host);
+        let calls = host.rpc_calls.lock().unwrap();
+        assert_eq!(calls[0].1["allowPaths"], serde_json::json!(["/Users/u/.cache", "regex:^$HOME/\\.x$"]));
+
+        // no sandbox to widen, a path that depends on the caller's folder, and
+        // a pattern that would keep the agent from starting.
+        for (mode, paths) in [
+            (None, ["/Users/u/.cache"]),
+            (Some("off"), ["/Users/u/.cache"]),
+            (Some("enforce"), ["cache"]),
+            (Some("enforce"), [" "]),
+            (Some("enforce"), ["regex:("]),
+            (Some("enforce"), ["/Users/u/a\nb"]),
+        ] {
+            let host = StubHost::default();
+            let err = handle(&req(with(mode, &paths), Some("tok")), &host).error.unwrap();
+            assert_eq!(err.code, ErrorCode::BadRequest, "{mode:?} {paths:?}");
+            assert!(host.rpc_calls.lock().unwrap().is_empty(), "nothing was created");
+        }
     }
 
     #[test]
@@ -10267,6 +10388,33 @@ mod tests {
         let reply = handle(&req(Command::Stop { task: "solo".into(), project: None }, Some("tok")), &host);
         assert_eq!(reply.error.expect("error").code, ErrorCode::Internal);
         assert!(host.ops.lock().unwrap().is_empty(), "nothing was stopped here either");
+    }
+
+    #[test]
+    fn restore_finds_an_archived_task_and_no_live_one() {
+        let mut host = StubHost::default();
+        let solo = host.tasks.iter_mut().find(|t| t.name == "solo").unwrap();
+        solo.archived = true;
+        let id = solo.id.clone();
+        let restore = |task: &str, host: &StubHost| handle(&req(Command::Restore { task: task.into(), project: None }, Some("tok")), host);
+        for name in ["solo", id.as_str()] {
+            host.script_rpc("restore_task", Ok(serde_json::Value::Null));
+            let Some(ReplyData::Restore(r)) = restore(name, &host).data else { panic!("{name}") };
+            assert_eq!((r.task_id.as_str(), r.name.as_str()), (id.as_str(), "solo"));
+        }
+        assert_eq!(host.rpc_calls.lock().unwrap()[0].1["taskId"], id);
+
+        host.script_rpc("restore_task", Err("the branch is gone".into()));
+        let err = restore("solo", &host).error.unwrap();
+        assert!(err.code == ErrorCode::Internal && err.message.contains("the branch is gone"), "{err:?}");
+
+        // the newest of two is not picked for the caller.
+        let twin = Task { id: "twin".into(), ..host.tasks.iter().find(|t| t.id == id).unwrap().clone() };
+        host.tasks.push(twin);
+        assert_eq!(restore("solo", &host).error.unwrap().code, ErrorCode::Ambiguous);
+        for t in host.tasks.iter_mut() { t.archived = false; }
+        let err = restore(&id, &host).error.unwrap();
+        assert!(err.code == ErrorCode::NotFound && err.message.contains("archived"), "{err:?}");
     }
 
     #[test]
@@ -11130,6 +11278,17 @@ mod tests {
             l.projects.iter().map(|p| (p.name.clone(), p.tasks)).collect();
         assert_eq!(rows, vec![("api".into(), 1), ("web".into(), 1)]);
         assert_eq!(l.projects[0].default_agent, "claude");
+    }
+
+    #[test]
+    fn project_defaults_are_what_the_webview_says() {
+        let host = StubHost::default();
+        host.script_rpc("project_defaults", Ok(serde_json::json!({ "sandbox": "enforce-fs", "yolo": false })));
+        let ask = |project: &str| handle(&req(Command::ProjectDefaults { project: project.into() }, Some("tok")), &host);
+        let Some(ReplyData::ProjectDefaults(d)) = ask("API").data else { panic!("no defaults") };
+        assert_eq!((d.project.as_str(), d.sandbox.as_str(), d.yolo), ("api", "enforce-fs", false));
+        assert_eq!(host.rpc_calls.lock().unwrap()[0].1["projectId"], "p2");
+        assert_eq!(ask("nope").error.unwrap().code, ErrorCode::NotFound);
     }
 
     #[test]
@@ -15778,7 +15937,7 @@ mod caged_tests {
             // forced by the dispatch
             mode: _, sandbox: _, yolo: _, cwd: _, parent_task: _, parent_tab: _, name_from_branch: _,
             // refused by the policy
-            from: _, agent_args: _, account: _, open: _,
+            from: _, agent_args: _, account: _, open: _, allow_paths: _,
         } = new_cmd("x") else { unreachable!() };
 
         let mut h = asking("fields", Some(AskAnswer { allow: true, rebaseline: false, setup_uncaged: false }));

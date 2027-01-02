@@ -73,7 +73,9 @@ unmounts the tab. A message goes in the way `termic send` does, so it queues
 behind a turn that runs. While the agent asks something the box refuses
 to send, because words typed at a menu would pick something from it. An agent
 whose transcript Termic cannot read has no turns here, only its question and
-the box. A list to tick has no buttons
+the box. The conversation of an archived task can be read too, once, with no
+box: nobody is there to write to, and `termic restore` brings the task back. A
+list to tick has no buttons
 here, only the terminal can send one. An answered question keeps its buttons
 off until the agent's screen moves on, for at most `ANSWERED_MS`: a second
 click would type into whatever comes next. The question is polled apart from

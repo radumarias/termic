@@ -5,7 +5,7 @@
 // lists go to its stdin, presses come out of its stdout. The agent is a script
 // that keeps a Claude transcript in a config dir of its own, so the
 // conversation is read the way a real one is, without a model.
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -234,6 +234,28 @@ class Program {
     await clickPresent('[data-testid="panel-chat-terminal"]');
     await browser.waitUntil(() => browser.execute((id) => window.__termic!.useApp.getState().activeTaskId === id, coder), { timeout: 5_000 });
     await ensureActiveTask(lead);
+  });
+
+  it("keeps an archived agent's conversation to read, and restore brings the agent back", async () => {
+    const cli = (...args: string[]) => JSON.parse(execFileSync(cliBinary(), [...args, "--output-format", "json"], {
+      env: { ...process.env, TERMIC_DATA_DIR: dataDir, TERMIC_SOCKET: path.join(dataDir, "termic.sock") }, encoding: "utf8",
+    }));
+    const where = (await browser.execute((id) => window.__termic!.useApp.getState().tasks.find((x: any) => x.id === id)!.path, coder)) as string;
+    cli("archive", coder, "--yes");
+    expect(existsSync(where)).toBe(false);
+    await waitVisible('[data-testid="panel-chat-archived"]');
+    await browser.waitUntil(() => browser.execute(() => (document.querySelector('[data-testid="panel-chat"]')?.textContent ?? "").includes("You said: keep the old name")), { timeout: 15_000, timeoutMsg: "the archived conversation never showed" });
+    expect(await has('[data-testid="panel-chat-input"]')).toBe(false);
+    await snap("panel-archived.png");
+
+    expect(cli("restore", coder)).toMatchObject({ task_id: coder, name: "e2e-panel-coder" });
+    expect(existsSync(where)).toBe(true);
+    await waitVisible('[data-testid="panel-chat-input"]');
+    // Nobody else's task is on screen for it.
+    expect(await browser.execute(() => window.__termic!.useApp.getState().activeTaskId)).toBe(lead);
+    cli("send", coder, "--resume", "-p", "welcome back");
+    await browser.waitUntil(() => browser.execute(() => (document.querySelector('[data-testid="panel-chat"]')?.textContent ?? "").includes("You said: welcome back")), { timeout: 30_000, timeoutMsg: "the restored agent never answered" });
+    await clickPresent('[data-testid="panel-chat-back"]');
   });
 
   it("belongs to one program at a time", async () => {

@@ -44,6 +44,7 @@ import {
   taskImportWorktree,
   taskOpenRepo,
   taskRename,
+  taskRestore,
   taskSetPinned,
   taskReorder,
   taskSetAccount,
@@ -56,6 +57,7 @@ import {
   taskGroupUpdate,
 } from "@/lib/ipc";
 import { groupMemberByName, nextGroupColor } from "@/lib/taskGroups";
+import { newTaskSandbox, projectYoloDefault, yoloForCreate } from "@/lib/projectSandboxDefault";
 import { startArchive } from "@/lib/archiveTask";
 import { withCreateLock } from "@/lib/createLock";
 import { markUnattendedSpawn, takeUnattendedSpawn } from "@/lib/unattendedSpawns";
@@ -80,7 +82,7 @@ import { checkoutTaskName, remoteNames } from "@/lib/existingBranch";
 import { padHandler } from "@/lib/scratchCli";
 import { restartAgentForAccount } from "@/lib/accountRestart";
 import { scheduleHandler } from "@/lib/scheduleCli";
-import type { CreatedBy, CreateMultiMember, CreateTaskArgs, SandboxMode, Task, TerminalTab } from "@/lib/types";
+import type { CreatedBy, CreateMultiMember, CreateTaskArgs, Project, SandboxMode, SandboxSelection, Settings, Task, TerminalTab } from "@/lib/types";
 import {
   collectTaskProps, propKeyProblem, propValueProblem, PROP_KEYS_PER_TAB, type CollectedProp,
 } from "@/lib/tabProps";
@@ -156,6 +158,9 @@ export interface NewTaskParams {
    *  already gated it on the agent's `resume_id_args`. */
   resume?: string;
   sandbox?: string;
+  /** `new --allow-path`: already checked by the server, which also made sure
+   *  that `sandbox` is there with it. */
+  allowPaths?: string[];
   yolo?: boolean;
   /** Named agent account (GH #278), already validated by the server. */
   account?: string;
@@ -199,27 +204,41 @@ export function cagedArgs(p: NewTaskParams): Pick<CreateTaskArgs, "role" | "sand
   return { role: p.role ?? "", sandbox_block_keychain: p.blockKeychain === true, created_by: p.createdBy };
 }
 
+/** The global and project seeds, as the New Task dialog merges them, with
+ *  what `new --allow-path` asked for on top. */
+export function sandboxLists(
+  settings: Partial<Pick<Settings, "sandbox_default_rw_paths" | "sandbox_default_allowed_hosts">> | null,
+  project: Partial<Pick<Project, "sandbox_rw_paths" | "sandbox_allowed_hosts">> | undefined,
+  allowPaths: string[] | undefined,
+): { rwPaths: string[]; allowedHosts: string[] } {
+  return {
+    rwPaths: [
+      ...new Set([
+        ...(settings?.sandbox_default_rw_paths ?? []),
+        ...(project?.sandbox_rw_paths ?? []),
+        ...(allowPaths ?? []),
+      ]),
+    ],
+    allowedHosts: [
+      ...new Set([
+        ...(settings?.sandbox_default_allowed_hosts ?? []),
+        ...(project?.sandbox_allowed_hosts ?? []),
+      ]),
+    ],
+  };
+}
+
 /** The main checkout stays uncaged unless explicitly opted in, and
  *  task_open_repo takes the allow-lists verbatim (no Rust-side seed
- *  fallback there), so mirror the New Task dialog's merge of global +
- *  project seeds. */
+ *  fallback there), so they are merged here. */
 async function mainCheckoutSandbox(
-  projectId: string,
+  p: NewTaskParams,
   pins: { sandbox_enabled: boolean; sandbox_mode: SandboxMode },
 ): Promise<{ enabled: boolean; mode?: SandboxMode; rwPaths: string[]; allowedHosts: string[] }> {
   if (!pins.sandbox_enabled) return { enabled: false, rwPaths: [], allowedHosts: [] };
   const settings = await settingsLoad().catch(() => null);
-  const proj = useApp.getState().projects.find(p => p.id === projectId);
-  const rwPaths = [
-    ...new Set([...(settings?.sandbox_default_rw_paths ?? []), ...(proj?.sandbox_rw_paths ?? [])]),
-  ];
-  const allowedHosts = [
-    ...new Set([
-      ...(settings?.sandbox_default_allowed_hosts ?? []),
-      ...(proj?.sandbox_allowed_hosts ?? []),
-    ]),
-  ];
-  return { enabled: true, mode: pins.sandbox_mode, rwPaths, allowedHosts };
+  const proj = useApp.getState().projects.find(x => x.id === p.projectId);
+  return { enabled: true, mode: pins.sandbox_mode, ...sandboxLists(settings, proj, p.allowPaths) };
 }
 
 /** Create the task (inside the app-wide create lock) the same way the
@@ -261,13 +280,17 @@ async function createTaskWithId(id: string, p: NewTaskParams, mode: NewTaskMode)
     const resume = typeof p.resume === "string" && p.resume ? p.resume : undefined;
     const members = membersOf(p);
     if (mode === "repo_root") {
-      const sandbox = pins ? await mainCheckoutSandbox(p.projectId, pins) : undefined;
+      const sandbox = pins ? await mainCheckoutSandbox(p, pins) : undefined;
       // yolo is applied after the create (newTaskHandler); no members links every one.
       return taskOpenRepo(p.projectId, cli, name, sandbox, undefined, resume, undefined, p.agentArgs, undefined, members?.map(m => m.root_path));
     }
     if (slugify(name) === "") {
       throw new Error("Task name must contain at least one letter or number.");
     }
+    // Lists that are sent replace Rust's own merge of the seeds.
+    const allowed = pins && p.allowPaths?.length
+      ? { sandbox_rw_paths: (await mainCheckoutSandbox(p, pins)).rwPaths }
+      : {};
     const base_branch = typeof p.base === "string" && p.base.trim() ? p.base.trim() : null;
     // The branch as asked for, never derived or auto-numbered: Rust checks
     // it out as it exists, and an unknown one is an error, not a new branch.
@@ -283,6 +306,7 @@ async function createTaskWithId(id: string, p: NewTaskParams, mode: NewTaskMode)
         checkout_existing: true,
         resume_session_id: resume,
         ...(pins ?? {}),
+        ...allowed,
         ...cagedArgs(p),
       });
     }
@@ -321,6 +345,7 @@ async function createTaskWithId(id: string, p: NewTaskParams, mode: NewTaskMode)
       branch,
       resume_session_id: resume,
       ...(pins ?? {}),
+      ...allowed,
       ...cagedArgs(p),
     });
   });
@@ -387,7 +412,7 @@ async function importTask(p: NewTaskParams): Promise<Task> {
   const pins = sandboxPins(p.sandbox);
   return withCreateLock(async () => {
     // Same global+project seed merge the New Task dialog applies.
-    const sandbox = pins ? await mainCheckoutSandbox(p.projectId, pins) : undefined;
+    const sandbox = pins ? await mainCheckoutSandbox(p, pins) : undefined;
     try {
       return await taskImportWorktree(
         p.projectId,
@@ -992,6 +1017,15 @@ async function archiveTaskHandler(params: unknown): Promise<null> {
   return null;
 }
 
+/** History's Restore, leaving the task on screen as it is. */
+async function restoreTaskHandler(params: unknown): Promise<null> {
+  const taskId = (params as { taskId?: unknown })?.taskId;
+  if (typeof taskId !== "string" || !taskId) throw new Error("restore_task requires a taskId");
+  await taskRestore(taskId);
+  await useApp.getState().loadAll();
+  return null;
+}
+
 // ─────────────────────────── projects ────────────────────────────────
 
 async function projectAddHandler(params: unknown): Promise<{ projectId: string }> {
@@ -1000,6 +1034,20 @@ async function projectAddHandler(params: unknown): Promise<{ projectId: string }
   const project = await projectAdd(p.path, p.nonGit === true);
   await useApp.getState().loadAll();
   return { projectId: project.id };
+}
+
+/** What the New Task dialog would start this project's task with. */
+async function projectDefaultsHandler(params: unknown): Promise<{ sandbox: SandboxSelection; yolo: boolean }> {
+  const projectId = (params as { projectId?: unknown })?.projectId;
+  const find = () => useApp.getState().projects.find(p => p.id === projectId);
+  if (!find()) await useApp.getState().loadAll();
+  const project = find();
+  if (!project) throw new Error("project_defaults requires a projectId");
+  // Dynamic, like quickTask.ts's: prefs.ts touches the DOM at import time.
+  const prefs = (await import("@/store/prefs")).usePrefs.getState();
+  // The dialog's last pick is a habit of its own, not a setting.
+  const sandbox = newTaskSandbox(project, null, prefs.globalDefaultSandboxKind);
+  return { sandbox, yolo: yoloForCreate(projectYoloDefault(project, prefs.defaultYolo), sandbox, true) };
 }
 
 async function projectRemoveHandler(params: unknown): Promise<null> {
@@ -1787,6 +1835,7 @@ const handlers: Record<string, Handler> = {
   wake_agent: wakeAgentHandler,
   stop_task: stopTaskHandler,
   archive_task: archiveTaskHandler,
+  restore_task: restoreTaskHandler,
   rename_task: renameTaskHandler,
   pin_task: pinTaskHandler,
   move_task: moveTaskHandler,
@@ -1796,6 +1845,7 @@ const handlers: Record<string, Handler> = {
   run_script: runScriptRpc,
   project_add: projectAddHandler,
   project_remove: projectRemoveHandler,
+  project_defaults: projectDefaultsHandler,
 };
 
 async function dispatch(req: RpcRequest): Promise<void> {
